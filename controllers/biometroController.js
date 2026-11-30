@@ -20,6 +20,11 @@ var HORARIO_SAIDA = (process.env.HORARIO_SAIDA || "16:00").slice(0, 5);
 // servem apenas para identificar/gravar as picagens do meio do dia.
 var HORARIO_SAIDA_ALMOCO = (process.env.HORARIO_SAIDA_ALMOCO || "12:00").slice(0, 5);
 var HORARIO_ENTRADA_ALMOCO = (process.env.HORARIO_ENTRADA_ALMOCO || "13:00").slice(0, 5);
+// Uma picagem dentro desta margem em relacao ao almoco esperado (por omissao
+// 11:00-14:00) e' sempre do almoco: nunca pode ser gravada como SAIDA final.
+// Assim, a volta do almoco (ex.: 12:55) deixa de aparecer na coluna "Saida".
+var MARGEM_ALMOCO_SAIDA = parseInt(process.env.MARGEM_ALMOCO_SAIDA_MINUTOS || "60", 10);
+if (isNaN(MARGEM_ALMOCO_SAIDA) || MARGEM_ALMOCO_SAIDA < 0) MARGEM_ALMOCO_SAIDA = 60;
 var TOLERANCIA_MINUTOS = parseInt(process.env.TOLERANCIA_ENTRADA || "15", 10);
 if (isNaN(TOLERANCIA_MINUTOS) || TOLERANCIA_MINUTOS < 0) TOLERANCIA_MINUTOS = 15;
 // Separacao minima (minutos) entre a entrada e a seguinte picagem para essa
@@ -33,7 +38,7 @@ if (isNaN(MINUTOS_SAIDA) || MINUTOS_SAIDA < 1) MINUTOS_SAIDA = 60;
 var JANELA_ENTRADA_ANTES = 6 * 60;
 // Marcador de versao devolvido nas respostas da API. Permite confirmar (num
 // deploy em producao) que a versao com escalas/turnos ja esta activa.
-var VERSAO_ALGORITMO = "escalas-4-almoco-dias-uteis";
+var VERSAO_ALGORITMO = "escalas-4-almoco-dias-uteis-v2";
 
 // A contagem de assiduidade DESTES ids comeca no dia da primeira picagem de
 // cada um: foram cadastrados no aparelho sexta 6/11, depois de a janela de
@@ -297,19 +302,35 @@ var ehDiaUtil = function (dataStr) {
   return diaSemana >= 1 && diaSemana <= 5;
 };
 
-var atribuirAlmoco = function (entrada, saida, lista, escala, dataStr, offsetSaida, saidaActual, entradaActual) {
-  var resultado = { saida_almoco: saidaActual || null, entrada_almoco: entradaActual || null };
-  // Fim de semana: nao ha almoco automatico. Nao apaga nada que ja esteja
-  // gravado (por exemplo, um ajuste feito à mão no painel).
-  if (!ehDiaUtil(dataStr)) return resultado;
-  // Turnos nocturnos nao tem o padrao almoco 12/13 — nao se mexe neles.
-  if (!entrada || turnoNocturno(escala)) return resultado;
-  var mEntrada = paraMinutos(entrada);
-  var mSaida = saida ? paraMinutos(saida) + (offsetSaida || 0) : null;
-  if (mEntrada === null || mSaida === null || mSaida <= mEntrada) return resultado;
+// Janela em que uma picagem e' do almoco e, por isso, NUNCA pode ser a saida
+// final do dia. So existe em dias uteis e em turnos que nao passam da meia-noite.
+// Devolve minutos desde a meia-noite (por omissao 11:00-14:00).
+var janelaAlmoco = function (escala, dataStr) {
+  if (!ehDiaUtil(dataStr) || turnoNocturno(escala)) return null;
   var esperadaSaida = paraMinutos((escala && escala.saida_almoco) || HORARIO_SAIDA_ALMOCO);
   var esperadaEntrada = paraMinutos((escala && escala.entrada_almoco) || HORARIO_ENTRADA_ALMOCO);
-  if (esperadaSaida === null || esperadaEntrada === null) return resultado;
+  if (esperadaSaida === null || esperadaEntrada === null) return null;
+  return {
+    inicio: esperadaSaida - MARGEM_ALMOCO_SAIDA,
+    fim: esperadaEntrada + MARGEM_ALMOCO_SAIDA,
+    esperadaSaida: esperadaSaida,
+    esperadaEntrada: esperadaEntrada,
+  };
+};
+
+var atribuirAlmoco = function (entrada, saida, lista, escala, dataStr, offsetSaida, saidaActual, entradaActual) {
+  var resultado = { saida_almoco: saidaActual || null, entrada_almoco: entradaActual || null };
+  // Fim de semana / turno nocturno: nao ha almoco automatico. Nao apaga nada
+  // que ja esteja gravado (por exemplo, um ajuste feito à mão no painel).
+  var janela = janelaAlmoco(escala, dataStr);
+  if (!janela || !entrada) return resultado;
+  var mEntrada = paraMinutos(entrada);
+  // Sem saida final (as picagens da tarde ainda nao chegaram) usa-se o fim do
+  // dia como limite: a saida 11:57 e a volta 12:55 continuam a ser reconhecidas.
+  var mSaida = saida ? paraMinutos(saida) + (offsetSaida || 0) : 24 * 60;
+  if (mEntrada === null || mSaida === null || mSaida <= mEntrada) return resultado;
+  var esperadaSaida = janela.esperadaSaida;
+  var esperadaEntrada = janela.esperadaEntrada;
 
   var candidatos = [];
   for (var i = 0; i < lista.length; i++) {
@@ -362,8 +383,19 @@ var atribuirAlmoco = function (entrada, saida, lista, escala, dataStr, offsetSai
 var atribuirHorarios = function (entradaActual, saidaActual, picagens, escala, dataStr, saidaAlmocoActual, entradaAlmocoActual) {
   var entrada = entradaActual || null;
   var saida = saidaActual || null;
+  var janela = janelaAlmoco(escala, dataStr);
 
   var minutosEsperada = escala && escala.entrada ? paraMinutos(escala.entrada) : paraMinutos(HORARIO_ENTRADA);
+
+  // O algoritmo antigo gravava a volta do almoco (ex.: 12:55) como saida final.
+  // Se a saida guardada esta na janela do almoco, limpa-se para que a mesma
+  // picagem possa ser reclassificada como "Volta Almoco" pela atribuirAlmoco().
+  if (saida && janela) {
+    var mSaidaGravada = paraMinutos(saida);
+    if (mSaidaGravada !== null && mSaidaGravada >= janela.inicio && mSaidaGravada <= janela.fim) {
+      saida = null;
+    }
+  }
 
   // Entrada guardada muito fora da janela do turno (ex.: saida do turno
   // nocturno anterior gravada pelo algoritmo antigo): re-descobre.
@@ -408,6 +440,10 @@ var atribuirHorarios = function (entradaActual, saidaActual, picagens, escala, d
       if (!offsetDia) { entrada = p.hora; }
       continue;
     }
+
+    // Picagem na janela do almoco (11:00-14:00 por omissao) e' sempre
+    // "Saida Almoco"/"Volta Almoco" — nunca a saida final do dia.
+    if (janela && minutosEff >= janela.inicio && minutosEff <= janela.fim) continue;
 
     var minutosSaidaEff = saida ? paraMinutos(saida) + offsetSaida : null;
     if (minutosSaidaEff !== null && minutosEff <= minutosSaidaEff) continue;
@@ -1111,7 +1147,10 @@ var reclassificarAutomaticos = async function (desdeStr) {
     var novaObs = ehObservacaoAutomatica(registo.observacoes)
       ? observacaoAutomatica(entrada, temSaida, data, escala)
       : registo.observacoes;
-    var novasHoras = temSaida ? calcularHorasTrabalhadas(entrada, saida) : registo.horas_trabalhadas;
+    // Sem saida final (ex.: chegaram so as picagens da manha/almoco) as horas
+    // ficam em branco ate a picagem de saida — nao se mantem as horas erradas
+    // que o algoritmo antigo calculou usando a volta do almoco como saida.
+    var novasHoras = calcularHorasTrabalhadas(entrada, saida);
 
     if (
       novoEstado === registo.estado &&
