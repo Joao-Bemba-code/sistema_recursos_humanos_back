@@ -127,3 +127,45 @@ test("fim de semana nao apaga horarios de almoco ja gravados", function () {
   assert.equal(r.saida_almoco, "11:55:00");
   assert.equal(r.entrada_almoco, "13:05:00");
 });
+
+// Regra pedida: uma picagem na janela do almoco NUNCA e' a saida final.
+test("08:36 / 11:57 / 12:55: a volta do almoco nao vira saida final", function () {
+  var r = atribuirHorarios(null, null, picagens(["08:36", "11:57", "12:55"]), escalaPadrao, DATA);
+  assert.equal(r.entrada, "08:36:00");
+  assert.equal(r.saida, null);
+  assert.equal(r.saida_almoco, "11:57:00");
+  assert.equal(r.entrada_almoco, "12:55:00");
+  assert.equal(calcularHorasTrabalhadas(r.entrada, r.saida), null);
+});
+
+test("08:52 / 12:13: picagem isolada ao almoco nao vira saida final", function () {
+  var r = atribuirHorarios(null, null, picagens(["08:52", "12:13"]), escalaPadrao, DATA);
+  assert.equal(r.entrada, "08:52:00");
+  assert.equal(r.saida, null);
+  assert.equal(r.saida_almoco, "12:13:00");
+  assert.equal(r.entrada_almoco, null);
+});
+
+test("reclassificacao corrige saida antiga gravada como volta do almoco", function () {
+  var r = atribuirHorarios(
+    "08:29:00", "13:02:00", picagens(["08:29", "12:04", "13:02"]),
+    escalaPadrao, DATA, "12:04:00", null
+  );
+  assert.equal(r.saida, null);
+  assert.equal(r.saida_almoco, "12:04:00");
+  assert.equal(r.entrada_almoco, "13:02:00");
+});
+
+test("picagem depois da janela do almoco continua a ser saida final", function () {
+  var r = atribuirHorarios(null, null, picagens(["08:00", "12:00", "14:30"]), escalaPadrao, DATA);
+  assert.equal(r.saida, "14:30:00");
+  assert.equal(r.saida_almoco, "12:00:00");
+  assert.equal(r.entrada_almoco, null);
+});
+
+test("ao fim de semana a picagem das 12:00 continua a ser saida final", function () {
+  var sabado = "2026-11-28";
+  var r = atribuirHorarios(null, null, picagens(["08:00", "12:00"], sabado), escalaPadrao, sabado);
+  assert.equal(r.saida, "12:00:00");
+  assert.equal(r.saida_almoco, null);
+});
