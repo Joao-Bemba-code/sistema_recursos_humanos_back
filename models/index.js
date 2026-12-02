@@ -441,12 +441,32 @@ var syncDatabase = async () => {
         await sequelize.query("ALTER TABLE `organizacoes` ADD COLUMN `template_contrato` TEXT NULL");
         console.log(" Coluna 'template_contrato' adicionada!");
       }
+      if (nomes3.indexOf("modelo_contrato_url") === -1) {
+        await sequelize.query("ALTER TABLE `organizacoes` ADD COLUMN `modelo_contrato_url` VARCHAR(500) NULL");
+        console.log(" Coluna 'modelo_contrato_url' adicionada!");
+      }
+      if (nomes3.indexOf("modelo_contrato_nome") === -1) {
+        await sequelize.query("ALTER TABLE `organizacoes` ADD COLUMN `modelo_contrato_nome` VARCHAR(255) NULL");
+        console.log(" Coluna 'modelo_contrato_nome' adicionada!");
+      }
       if (nomes3.indexOf("logo_url") === -1) {
         await sequelize.query("ALTER TABLE `organizacoes` ADD COLUMN `logo_url` VARCHAR(500) NULL");
         console.log(" Coluna 'logo_url' adicionada!");
       }
     } catch (alterErr3) {
       console.log(" Aviso: problema ao adicionar colunas de organizacoes:", alterErr3.message);
+    }
+
+    try {
+      var resColab = await sequelize.query("SHOW COLUMNS FROM `colaboradores`");
+      var colunasColab = Array.isArray(resColab[0]) ? resColab[0] : resColab;
+      var nomesColab = colunasColab.map(function(c) { return c.Field; });
+      if (nomesColab.indexOf("nacionalidade") === -1) {
+        await sequelize.query("ALTER TABLE `colaboradores` ADD COLUMN `nacionalidade` VARCHAR(100) NULL");
+        console.log(" Coluna 'nacionalidade' adicionada a colaboradores!");
+      }
+    } catch (alterErrColab) {
+      console.log(" Aviso: problema ao adicionar nacionalidade a colaboradores:", alterErrColab.message);
     }
 
     try {
@@ -566,6 +586,10 @@ var syncDatabase = async () => {
       if (nomes7.indexOf("subsidio_alimentacao") === -1) {
         await sequelize.query("ALTER TABLE `contratos` ADD COLUMN `subsidio_alimentacao` DECIMAL(12,2) NULL");
         console.log(" Coluna 'subsidio_alimentacao' adicionada a contratos!");
+      }
+      if (nomes7.indexOf("subsidio_transporte") === -1) {
+        await sequelize.query("ALTER TABLE `contratos` ADD COLUMN `subsidio_transporte` DECIMAL(12,2) NULL");
+        console.log(" Coluna 'subsidio_transporte' adicionada a contratos!");
       }
     } catch (alterErr7) {
       console.log(" Aviso: problema ao adicionar colunas de contratos:", alterErr7.message);

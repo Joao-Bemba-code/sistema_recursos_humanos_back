@@ -27,6 +27,8 @@ router.post("/organizacoes", requireSuperAdmin, controller.criar);
 router.put("/organizacoes/:id", requireSuperAdmin, controller.actualizar);
 router.post("/organizacoes/:id/estado", requireSuperAdmin, controller.alterarEstado);
 router.post("/organizacoes/:id/logo", requireSuperAdmin, controller.carregarLogo);
+router.post("/organizacoes/:id/modelo-contrato", requireSuperAdmin, controller.carregarModeloContrato);
+router.delete("/organizacoes/:id/modelo-contrato", requireSuperAdmin, controller.removerModeloContrato);
 // Repor a palavra-passe de uma conta da organizacao (suporte).
 router.get("/organizacoes/:id/utilizadores", requireSuperAdmin, controller.listarUtilizadores);
 router.post("/organizacoes/:id/utilizadores/:utilizadorId/senha", requireSuperAdmin, controller.reporSenha);

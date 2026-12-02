@@ -46,6 +46,11 @@ var Colaborador = sequelize.define("Colaborador", {
     type: DataTypes.ENUM("Solteiro(a)", "Casado(a)", "Divorciado(a)", "Viúvo(a)", "União de Facto"),
     allowNull: true,
   },
+  // Usada nos contratos ("de nacionalidade ...").
+  nacionalidade: {
+    type: DataTypes.STRING(100),
+    allowNull: true,
+  },
   nif: {
     type: DataTypes.STRING(20),
     allowNull: true,

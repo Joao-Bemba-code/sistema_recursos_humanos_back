@@ -85,6 +85,8 @@ var listar = async function (req, res) {
         website: org.website,
         dominio: org.dominio,
         logo_url: org.logo_url,
+        modelo_contrato_url: org.modelo_contrato_url,
+        modelo_contrato_nome: org.modelo_contrato_nome,
         activo: org.activo !== false,
         utilizadores: utilizadores,
         colaboradores: colaboradores,
@@ -364,4 +366,57 @@ var carregarLogo = async function (req, res) {
   }
 };
 
-module.exports = { listar, resumo, criar, actualizar, alterarEstado, carregarLogo, listarUtilizadores, reporSenha };
+var carregarModeloContrato = async function (req, res) {
+  try {
+    var org = await Organizacao.findByPk(req.params.id);
+    if (!org) return res.status(404).json({ error: "Organizacao nao encontrada" });
+
+    var ficheiro = (req.files && (req.files.modelo || req.files.ficheiro || req.files.documento)) || null;
+    if (!ficheiro) {
+      return res.status(400).json({ error: "Nenhum ficheiro enviado" });
+    }
+
+    var guardado = await guardarFicheiro({
+      file: ficheiro,
+      pasta: "contratos_modelos",
+      organizacao_id: org.id,
+      carregado_por: req.utilizador.id,
+    });
+
+    if (org.modelo_contrato_url) {
+      await apagarFicheiroDeUrl(org.modelo_contrato_url);
+    }
+
+    var modeloUrl = urlDoFicheiro(guardado);
+    var modeloNome = guardado.nome || ficheiro.name || "modelo_contrato";
+    await org.update({ modelo_contrato_url: modeloUrl, modelo_contrato_nome: modeloNome });
+
+    return res.status(200).json({
+      mensagem: "Modelo de contrato actualizado",
+      dados: { modelo_contrato_url: modeloUrl, modelo_contrato_nome: modeloNome },
+    });
+  } catch (e) {
+    var limite = /demasiado grande/i.test(e.message);
+    console.log("Erro ao carregar modelo de contrato:", e.message);
+    return res.status(limite ? 413 : 500).json({ error: limite ? e.message : "Erro ao carregar o modelo de contrato" });
+  }
+};
+
+var removerModeloContrato = async function (req, res) {
+  try {
+    var org = await Organizacao.findByPk(req.params.id);
+    if (!org) return res.status(404).json({ error: "Organizacao nao encontrada" });
+
+    if (org.modelo_contrato_url) {
+      await apagarFicheiroDeUrl(org.modelo_contrato_url);
+    }
+    await org.update({ modelo_contrato_url: null, modelo_contrato_nome: null });
+
+    return res.status(200).json({ mensagem: "Modelo de contrato removido com sucesso" });
+  } catch (e) {
+    console.log("Erro ao remover modelo de contrato:", e.message);
+    return res.status(500).json({ error: "Erro ao remover o modelo de contrato" });
+  }
+};
+
+module.exports = { listar, resumo, criar, actualizar, alterarEstado, carregarLogo, carregarModeloContrato, removerModeloContrato, listarUtilizadores, reporSenha };

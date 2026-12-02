@@ -40,6 +40,10 @@ var Contrato = sequelize.define("Contrato", {
     type: DataTypes.DECIMAL(12, 2),
     allowNull: true,
   },
+  subsidio_transporte: {
+    type: DataTypes.DECIMAL(12, 2),
+    allowNull: true,
+  },
   moeda: {
     type: DataTypes.STRING(3),
     defaultValue: "AOA",

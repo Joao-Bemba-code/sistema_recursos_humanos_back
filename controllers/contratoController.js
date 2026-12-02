@@ -2,6 +2,18 @@ var { Contrato, Colaborador } = require("../models");
 var { Op } = require("sequelize");
 var { orgDaSessao, incluirColaboradorDaOrg, colaboradorNaOrg } = require("../helpers/organizacao");
 
+// Dados da ficha do colaborador que saem nos outorgantes do contrato.
+var ATRIBUTOS_COLABORADOR = [
+  "id", "nome_completo", "numero_colaborador", "nacionalidade",
+  "estado_civil", "bi", "bi_validade", "nif", "endereco", "cidade",
+  "provincia", "habilitacoes", "genero", "data_nascimento", "telefone",
+  "email_pessoal",
+];
+var { spawn } = require("child_process");
+var path = require("path");
+var fs = require("fs");
+var os = require("os");
+
 exports.listar = async (req, res, next) => {
   try {
     const { page = 1, limit = 15, search = "", tipo = "", estado = "" } = req.query;
@@ -20,7 +32,7 @@ exports.listar = async (req, res, next) => {
 
     const { count, rows } = await Contrato.findAndCountAll({
       where,
-      include: [incluirColaboradorDaOrg(orgId)],
+      include: [incluirColaboradorDaOrg(orgId, ATRIBUTOS_COLABORADOR)],
       order: [["data_inicio", "DESC"]],
       limit: parseInt(limit),
       offset,
@@ -46,7 +58,7 @@ exports.obter = async (req, res, next) => {
   try {
     const c = await Contrato.findOne({
       where: { id: req.params.id },
-      include: [incluirColaboradorDaOrg(orgDaSessao(req))],
+      include: [incluirColaboradorDaOrg(orgDaSessao(req), ATRIBUTOS_COLABORADOR)],
     });
     if (!c) return res.status(404).json({ error: "Contrato não encontrado" });
     res.json({ dados: c });
@@ -55,7 +67,7 @@ exports.obter = async (req, res, next) => {
   }
 };
 
-var camposOpcionaisContrato = ["colaborador_id", "numero", "data_fim", "data_assinatura", "periodo_experimentacao", "funcao", "local_trabalho", "horario_trabalho", "motivo_rescisao", "data_rescisao", "observacoes", "documento", "subsidio_alimentacao"];
+var camposOpcionaisContrato = ["colaborador_id", "numero", "data_fim", "data_assinatura", "periodo_experimentacao", "funcao", "local_trabalho", "horario_trabalho", "motivo_rescisao", "data_rescisao", "observacoes", "documento", "subsidio_alimentacao", "subsidio_transporte"];
 var camposEnumContrato = ["tipo", "estado"];
 
 exports.criar = async (req, res, next) => {
@@ -147,6 +159,96 @@ exports.stats = async (req, res, next) => {
 
     res.json({
       dados: { total, activos, expirados, rescindidos, por_tipo },
+    });
+  } catch (e) {
+    next(e);
+  }
+};
+
+exports.gerarDocumento = async (req, res, next) => {
+  try {
+    var contrato = await Contrato.findOne({
+      where: { id: req.params.id },
+      include: [incluirColaboradorDaOrg(orgDaSessao(req))],
+    });
+    if (!contrato) return res.status(404).json({ error: "Contrato não encontrado" });
+
+    var { Organizacao } = require("../models");
+    var org = await Organizacao.findByPk(orgDaSessao(req));
+    if (org && org.modelo_contrato_url) {
+      var { lerBufferDeUrl, nomeDeReferencia } = require("../helpers/ficheiros");
+      var nomeModelo = nomeDeReferencia(org.modelo_contrato_url, org.modelo_contrato_nome || "modelo_contrato");
+      var buffer = await lerBufferDeUrl(org.modelo_contrato_url);
+      if (buffer) {
+        var ext = path.extname(nomeModelo).toLowerCase();
+        var mime = ext === ".pdf" ? "application/pdf"
+          : ext === ".doc" ? "application/msword"
+          : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        res.setHeader("Content-Type", mime);
+        res.setHeader("Content-Disposition", 'attachment; filename*=UTF-8\'\'' + encodeURIComponent(nomeModelo));
+        return res.send(buffer);
+      }
+      return res.redirect(org.modelo_contrato_url);
+    }
+
+    var colab = contrato.colaborador || null;
+    if (!colab && contrato.colaborador_id) {
+      colab = await Colaborador.findByPk(contrato.colaborador_id);
+    }
+
+    var tipo = req.query.tipo || contrato.tipo || "Indeterminado";
+    var templatePath = path.join(__dirname, "..", "templates", "Minutas_Padrao_Contratos_Trabalho_Kamatambu.docx");
+    if (!fs.existsSync(templatePath)) {
+      return res.status(500).json({ error: "Modelo de contrato não encontrado no servidor" });
+    }
+
+    var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "contrato-"));
+    var safeNumero = String(contrato.numero || "contrato").replace(/[^a-zA-Z0-9_-]/g, "_");
+    var outPath = path.join(tmpDir, "contrato_" + safeNumero + ".docx");
+    var scriptPath = path.join(__dirname, "..", "templates", "gerar_contrato_docx.py");
+
+    var payload = {
+      template: templatePath,
+      output: outPath,
+      contrato: contrato.toJSON ? contrato.toJSON() : contrato,
+      colaborador: colab ? (colab.toJSON ? colab.toJSON() : colab) : {},
+      org: {},
+    };
+    payload.contrato.tipo = tipo;
+
+    var pyCmd = process.platform === "win32" ? "python" : "python3";
+    var py = spawn(pyCmd, [scriptPath], { stdio: ["pipe", "pipe", "pipe"] });
+    var stdout = "";
+    var stderr = "";
+    py.stdout.on("data", function (d) { stdout += d.toString(); });
+    py.stderr.on("data", function (d) { stderr += d.toString(); });
+
+    py.on("error", function (err) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+      return next(err);
+    });
+
+    py.stdin.write(JSON.stringify(payload));
+    py.stdin.end();
+
+    py.on("close", function (code) {
+      if (code !== 0 || !fs.existsSync(outPath)) {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+        console.error("gerarDocumento python stderr:", stderr);
+        return res.status(500).json({ error: "Falha ao gerar documento do contrato", detalhe: stderr.slice(0, 500) });
+      }
+      var filename = "Contrato_" + safeNumero + ".docx";
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+      res.setHeader("Content-Disposition", 'attachment; filename="' + filename + '"');
+      var stream = fs.createReadStream(outPath);
+      stream.on("end", function () {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+      });
+      stream.on("error", function (e) {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+        next(e);
+      });
+      stream.pipe(res);
     });
   } catch (e) {
     next(e);
