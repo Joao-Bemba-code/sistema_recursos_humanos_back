@@ -293,6 +293,8 @@ var migrations = async function () {
     // ==================== COLABORADORES ====================
     await alterarColuna("colaboradores", "nome_completo", "VARCHAR(200) NULL");
     await adicionarColuna("colaboradores", "id_biometrico", "VARCHAR(30) NULL");
+    // Usada nos contratos ("de nacionalidade ...").
+    await adicionarColuna("colaboradores", "nacionalidade", "VARCHAR(100) NULL");
     await adicionarColuna("colaboradores", "dias_descanso", "VARCHAR(30) NULL DEFAULT '0,6'");
     // Unidade de negocio (folha salarial por unidade). As tres unidades fixas.
     await adicionarColuna("colaboradores", "unidade_negocio", "ENUM('Artes Gráficas','Formação Profissional','Soluções Digitais') NULL");
