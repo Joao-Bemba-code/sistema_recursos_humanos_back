@@ -63,6 +63,16 @@ var Organizacao = sequelize.define("Organizacao", {
     allowNull: true,
     comment: "Template HTML/texto do contrato com placeholders como {NOME_COLABORADOR}, {NIF}, {SALARIO}, etc.",
   },
+  modelo_contrato_url: {
+    type: DataTypes.STRING(500),
+    allowNull: true,
+    comment: "URL/caminho do ficheiro modelo de contrato carregado pela organização",
+  },
+  modelo_contrato_nome: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+    comment: "Nome original do ficheiro modelo de contrato",
+  },
   logo_url: {
     type: DataTypes.STRING(500),
     allowNull: true,

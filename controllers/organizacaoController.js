@@ -104,7 +104,7 @@ var update = async function (req, res) {
       return res.status(404).json({ error: "Organização não encontrada" });
     }
 
-    var camposPermitidos = ["nome", "nome_curto", "nif", "email", "telefone", "endereco", "cidade", "provincia", "pais", "logo", "website", "dominio", "template_contrato", "logo_url"];
+    var camposPermitidos = ["nome", "nome_curto", "nif", "email", "telefone", "endereco", "cidade", "provincia", "pais", "logo", "website", "dominio", "template_contrato", "modelo_contrato_url", "modelo_contrato_nome", "logo_url"];
     // Activar/desactivar e um acto da plataforma, nao do admin da organizacao.
     if (eSuperAdmin(req)) camposPermitidos.push("activo");
     var dadosActualizar = {};

@@ -28,6 +28,120 @@ async function getOrganizacao(colab) {
   return null;
 }
 
+// Le a minuta DOCX (templates/Minutas_Padrao_Contratos_Trabalho_Kamatambu.docx),
+// escolhe a seccao correspondente ao tipo do contrato e devolve o texto ja preenchido.
+function extrairMinutaContrato(contrato, colab) {
+  return new Promise(function (resolve) {
+    var templatePath = path.join(__dirname, "..", "templates", "Minutas_Padrao_Contratos_Trabalho_Kamatambu.docx");
+    var scriptPath = path.join(__dirname, "..", "templates", "extrair_minuta.py");
+    if (!fs.existsSync(templatePath) || !fs.existsSync(scriptPath)) return resolve(null);
+
+    var pyCmd = process.platform === "win32" ? "python" : "python3";
+    var py = require("child_process").spawn(pyCmd, [scriptPath], { stdio: ["pipe", "pipe", "pipe"] });
+    var stdout = "";
+    var stderr = "";
+    var terminado = false;
+
+    function terminar(valor) {
+      if (terminado) return;
+      terminado = true;
+      clearTimeout(timer);
+      resolve(valor);
+    }
+
+    var timer = setTimeout(function () {
+      try { py.kill(); } catch (e) {}
+      console.error("extrair_minuta: tempo excedido");
+      terminar(null);
+    }, 10000);
+
+    py.stdout.on("data", function (d) { stdout += d.toString("utf8"); });
+    py.stderr.on("data", function (d) { stderr += d.toString("utf8"); });
+    py.on("error", function () { terminar(null); });
+    py.on("close", function (code) {
+      if (code !== 0) {
+        console.error("extrair_minuta stderr:", stderr.slice(0, 300));
+        return terminar(null);
+      }
+      try {
+        var dados = JSON.parse(stdout);
+        if (!dados || !dados.corpo || !dados.corpo.length) return terminar(null);
+        terminar(dados);
+      } catch (e) {
+        console.error("extrair_minuta: JSON invalido", e.message);
+        terminar(null);
+      }
+    });
+
+    try {
+      py.stdin.write(JSON.stringify({
+        template: templatePath,
+        contrato: contrato.toJSON ? contrato.toJSON() : contrato,
+        colaborador: colab ? (colab.toJSON ? colab.toJSON() : colab) : {},
+      }));
+      py.stdin.end();
+    } catch (e) {
+      terminar(null);
+    }
+  });
+}
+
+// Desenha o corpo da minuta (clausulas) e devolve o novo y.
+function desenharMinutaContrato(doc, corpo, ml, w, y) {
+  for (var i = 0; i < corpo.length; i++) {
+    var blocos = String(corpo[i] || "").split(/\r?\n/);
+    for (var b = 0; b < blocos.length; b++) {
+      var linha = blocos[b].trim();
+      if (!linha) continue;
+      if (y > 720) {
+        doc.addPage();
+        y = 50;
+      }
+      if (/^(CLÁUSULA|CLAUSULA|ARTIGO|SECÇÃO|SECCAO|TÍTULO|TITULO)/i.test(linha)) {
+        y += 6;
+        doc.font("Helvetica-Bold").fontSize(10).fillColor("#333333");
+        doc.text(linha, ml, y, { width: w });
+        y = doc.y + 5;
+        continue;
+      }
+      if (/^[a-z]\)\s/i.test(linha)) {
+        doc.font("Helvetica").fontSize(9).fillColor("#333333");
+        doc.text(linha, ml, y, { width: w, align: "justify", indent: 24, lineGap: 2 });
+        y = doc.y + 4;
+        continue;
+      }
+      doc.font("Helvetica").fontSize(9).fillColor("#333333");
+      doc.text(linha, ml, y, { width: w, align: "justify", indent: 18, lineGap: 2 });
+      y = doc.y + 5;
+    }
+  }
+  return y;
+}
+
+// Bloco de assinaturas no final do contrato.
+function desenharAssinaturasContrato(doc, org, contrato, ml, w, pw, y) {
+  y += 20;
+  if (y > 620) {
+    doc.addPage();
+    y = 100;
+  }
+
+  addLine(doc, y); y += 20;
+  doc.font("Helvetica").fontSize(9).fillColor("#333333");
+  doc.text("Feito em duplicado, ambos com valor de original.", ml, y, { align: "center", width: w });
+  y += 20;
+  doc.text(fmtDate(contrato.data_assinatura || contrato.data_inicio), ml, y, { align: "center", width: w });
+  y += 40;
+
+  doc.moveTo(ml + 30, y).lineTo(ml + 220, y).strokeColor("#999999").lineWidth(0.5).stroke();
+  doc.moveTo(pw - ml - 220, y).lineTo(pw - ml - 30, y).stroke();
+  y += 8;
+  doc.strokeColor("#000000");
+  doc.font("Helvetica").fontSize(8).fillColor("#666666");
+  doc.text(org ? org.nome : "Entidade Empregadora", ml + 30, y, { width: 190, align: "center" });
+  doc.text("Trabalhador", pw - ml - 220, y, { width: 190, align: "center" });
+}
+
 
 
 function drawFooter(doc, org) {
@@ -387,6 +501,32 @@ exports.contrato = async function (req, res) {
     var colab = contrato.colaborador;
     var org = await getOrganizacao(colab);
 
+    if (org && org.modelo_contrato_url) {
+      var { lerBufferDeUrl, nomeDeReferencia } = require("../helpers/ficheiros");
+      var nomeModelo = nomeDeReferencia(org.modelo_contrato_url, org.modelo_contrato_nome || "modelo_contrato");
+      var extModelo = require("path").extname(nomeModelo).toLowerCase();
+      if (extModelo === ".pdf") {
+        var bufferModelo = await lerBufferDeUrl(org.modelo_contrato_url);
+        if (bufferModelo) {
+          res.setHeader("Content-Type", "application/pdf");
+          res.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(nomeModelo));
+          return res.send(bufferModelo);
+        }
+      }
+      // Para modelos não-PDF (DOC/DOCX), mantém o comportamento anterior de geração em PDF.
+    }
+
+    // Sem template de texto da organizacao, usar a minuta padrao do tipo de contrato
+    var minuta = (org && org.template_contrato) ? null : await extrairMinutaContrato(contrato, colab);
+    var TITULOS_CONTRATO = {
+      determinado: "CONTRATO DE TRABALHO POR TEMPO DETERMINADO",
+      indeterminado: "CONTRATO DE TRABALHO POR TEMPO INDETERMINADO",
+      estagio: "ACORDO DE ESTÁGIO PROFISSIONAL E INTEGRAÇÃO",
+    };
+    var tituloContrato = minuta
+      ? (TITULOS_CONTRATO[String(contrato.tipo || "").toLowerCase()] || "CONTRATO DE TRABALHO")
+      : "CONTRATO DE TRABALHO";
+
     var doc = new PDFDocument({ size: "A4", margin: 50 });
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", "attachment; filename=contrato_trabalho_" + (colab ? colab.numero_colaborador : "") + ".pdf");
@@ -418,7 +558,7 @@ var logoHeight = 0;
 
     // Contract title
     doc.font("Helvetica-Bold").fontSize(13).fillColor("#000000");
-    doc.text("CONTRATO DE TRABALHO", ml, y, { align: "center", width: w });
+    doc.text(tituloContrato, ml, y, { align: "center", width: w });
     y += 20;
 
     // Contract ref and type
@@ -516,26 +656,12 @@ var logoHeight = 0;
       }
 
       // Assinaturas no final do template
-      y += 20;
-      if (y > 620) {
-        doc.addPage();
-        y = 100;
-      }
+      desenharAssinaturasContrato(doc, org, contrato, ml, w, pw, y);
 
-      addLine(doc, y); y += 20;
-      doc.font("Helvetica").fontSize(9).fillColor("#333333");
-      doc.text("Feito em duplicado, ambos com valor de original.", ml, y, { align: "center", width: w });
-      y += 20;
-      doc.text(fmtDate(contrato.data_assinatura || contrato.data_inicio), ml, y, { align: "center", width: w });
-      y += 40;
-
-      doc.moveTo(ml + 30, y).lineTo(ml + 220, y).strokeColor("#999999").lineWidth(0.5).stroke();
-      doc.moveTo(pw - ml - 220, y).lineTo(pw - ml - 30, y).stroke();
-      y += 8;
-      doc.strokeColor("#000000");
-      doc.font("Helvetica").fontSize(8).fillColor("#666666");
-      doc.text(org ? org.nome : "Entidade Empregadora", ml + 30, y, { width: 190, align: "center" });
-      doc.text("Trabalhador", pw - ml - 220, y, { width: 190, align: "center" });
+    } else if (minuta) {
+      // Clausulas da minuta correspondente ao tipo do contrato
+      y = desenharMinutaContrato(doc, minuta.corpo, ml, w, y);
+      desenharAssinaturasContrato(doc, org, contrato, ml, w, pw, y);
 
     } else {
       // Sem template — usar modelo padrao com dados da organizacao

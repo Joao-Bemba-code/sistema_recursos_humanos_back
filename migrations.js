@@ -231,6 +231,8 @@ var migrations = async function () {
     // ==================== ORGANIZACOES ====================
     await adicionarColuna("organizacoes", "template_contrato", "TEXT NULL");
     await adicionarColuna("organizacoes", "logo_url", "VARCHAR(500) NULL");
+    await adicionarColuna("organizacoes", "modelo_contrato_url", "VARCHAR(500) NULL");
+    await adicionarColuna("organizacoes", "modelo_contrato_nome", "VARCHAR(255) NULL");
 
     // ==================== VENCIMENTOS ====================
     await adicionarColuna("vencimentos", "colaborador_id", "VARCHAR(36) NULL");
@@ -395,6 +397,7 @@ var migrations = async function () {
 
     // ==================== CONTRATOS ====================
     await adicionarColuna("contratos", "subsidio_alimentacao", "DECIMAL(12,2) NULL");
+    await adicionarColuna("contratos", "subsidio_transporte", "DECIMAL(12,2) NULL");
 
     // ==================== SECCOES ====================
     await adicionarColuna("seccoes", "telefone", "VARCHAR(20) NULL");
