@@ -367,13 +367,13 @@ var getContratoActual = async function (req, res) {
     }
     console.log("DEBUG buscar contrato para:", colaborador_id);
     var contrato = await sequelize.query(
-      "SELECT salario_base, subsidio_alimentacao FROM contratos WHERE colaborador_id = ? AND estado = 'Activo' ORDER BY createdAt DESC LIMIT 1",
+      "SELECT salario_base, subsidio_alimentacao, subsidio_transporte FROM contratos WHERE colaborador_id = ? AND estado = 'Activo' ORDER BY createdAt DESC LIMIT 1",
       { replacements: [colaborador_id], type: sequelize.QueryTypes.SELECT }
     );
     console.log("DEBUG contrato activo:", JSON.stringify(contrato));
     if (!contrato || contrato.length === 0) {
       contrato = await sequelize.query(
-        "SELECT salario_base, subsidio_alimentacao FROM contratos WHERE colaborador_id = ? ORDER BY createdAt DESC LIMIT 1",
+        "SELECT salario_base, subsidio_alimentacao, subsidio_transporte FROM contratos WHERE colaborador_id = ? ORDER BY createdAt DESC LIMIT 1",
         { replacements: [colaborador_id], type: sequelize.QueryTypes.SELECT }
       );
       console.log("DEBUG contrato fallback:", JSON.stringify(contrato));
@@ -573,7 +573,7 @@ var createPagamento = async function (req, res) {
       }
       if (contrato && contrato.length > 0) {
         if (!dados.salario_base) dados.salario_base = contrato[0].salario_base;
-        if (dados.subsidios === undefined || dados.subsidios === "") dados.subsidios = contrato[0].subsidio_alimentacao || 0;
+        if (dados.subsidios === undefined || dados.subsidios === "") dados.subsidios = (parseFloat(contrato[0].subsidio_alimentacao) || 0) + (parseFloat(contrato[0].subsidio_transporte) || 0);
       } else if (!dados.salario_base) {
         return res.status(400).json({ error: "Colaborador nao possui contrato activo com salario definido" });
       }
@@ -809,12 +809,12 @@ var removePagamento = async function (req, res) {
 var getSalarioContrato = async function (colaborador_id) {
   try {
     var contrato = await sequelize.query(
-      "SELECT salario_base, subsidio_alimentacao FROM contratos WHERE colaborador_id = ? AND estado = 'Activo' ORDER BY createdAt DESC LIMIT 1",
+      "SELECT salario_base, subsidio_alimentacao, subsidio_transporte FROM contratos WHERE colaborador_id = ? AND estado = 'Activo' ORDER BY createdAt DESC LIMIT 1",
       { replacements: [colaborador_id], type: sequelize.QueryTypes.SELECT }
     );
     if (!contrato || contrato.length === 0) {
       contrato = await sequelize.query(
-        "SELECT salario_base, subsidio_alimentacao FROM contratos WHERE colaborador_id = ? ORDER BY createdAt DESC LIMIT 1",
+        "SELECT salario_base, subsidio_alimentacao, subsidio_transporte FROM contratos WHERE colaborador_id = ? ORDER BY createdAt DESC LIMIT 1",
         { replacements: [colaborador_id], type: sequelize.QueryTypes.SELECT }
       );
     }
@@ -912,7 +912,7 @@ var gerarPagamentosAutomaticos = async function (req, res) {
       }
 
       var salarioBase = toNum(contrato.salario_base);
-      var subsidios = toNum(contrato.subsidio_alimentacao);
+      var subsidios = toNum(contrato.subsidio_alimentacao) + toNum(contrato.subsidio_transporte);
       // Horas extras: valor indicado no pedido para este colaborador (ou 0)
       var horasExtras = extrasPorColaborador[String(colab.id)] || 0;
 
