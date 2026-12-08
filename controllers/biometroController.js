@@ -38,7 +38,7 @@ if (isNaN(MINUTOS_SAIDA) || MINUTOS_SAIDA < 1) MINUTOS_SAIDA = 60;
 var JANELA_ENTRADA_ANTES = 6 * 60;
 // Marcador de versao devolvido nas respostas da API. Permite confirmar (num
 // deploy em producao) que a versao com escalas/turnos ja esta activa.
-var VERSAO_ALGORITMO = "escalas-4-almoco-dias-uteis-v2";
+var VERSAO_ALGORITMO = "escalas-turnos-multidia-v4";
 
 // A contagem de assiduidade DESTES ids comeca no dia da primeira picagem de
 // cada um: foram cadastrados no aparelho sexta 6/11, depois de a janela de
@@ -73,9 +73,13 @@ var deMinutos = function (minutos) {
 };
 
 // O dia ainda esta a decorrer? (estado provisorio: tem entrada, ainda sem saida)
-var diaEmCurso = function (data, temSaida) {
+// Nos turnos de varios dias, "hoje" pode estar entre o inicio e o fim do turno.
+var diaEmCurso = function (data, temSaida, dataFim) {
   if (temSaida) return false;
-  return !data || data === dataLocal(new Date());
+  var hoje = dataLocal(new Date());
+  if (!data) return true;
+  var fim = dataFim || data;
+  return hoje >= data && hoje <= fim;
 };
 
 // Converte "dias_descanso" da ficha ("0,6" = domingo+sabado) num mapa
@@ -106,6 +110,47 @@ var escalaFallback = function (colab, diaSemana) {
   };
 };
 
+// Numero de dias que o turno dura (0 = turno do proprio dia; 1 = saida no dia
+// seguinte, como um turno nocturno; 2 = saida dois dias depois, etc.).
+// Turnos nocturnos antigos (20:00-04:00) nao tinham duracao gravada: quando a
+// hora de saida e' menor que a de entrada, conta como 1 dia.
+var diasDoTurno = function (escala) {
+  if (!escala) return 0;
+  var d = Number(escala.duracao_dias) || 0;
+  if (d > 0) return d;
+  var e = paraMinutos(escala.entrada);
+  var s = paraMinutos(escala.saida);
+  if (e !== null && s !== null && s < e) return 1;
+  return 0;
+};
+
+// Converte uma linha da escala (com os campos novos) no horario usado pelo
+// biometro.
+var escalaDaLinha = function (linha) {
+  var temAlmoco = linha.tem_almoco !== false;
+  return {
+    entrada: linha.hora_entrada || null,
+    saida: linha.hora_saida || null,
+    duracao_dias: Number(linha.duracao_dias) || 0,
+    tem_almoco: temAlmoco,
+    saida_almoco: temAlmoco ? (linha.hora_saida_almoco || HORARIO_SAIDA_ALMOCO) : null,
+    entrada_almoco: temAlmoco ? (linha.hora_entrada_almoco || HORARIO_ENTRADA_ALMOCO) : null,
+  };
+};
+
+var somarDias = function (dataStr, n) {
+  var d = new Date(dataStr + "T00:00:00");
+  d.setDate(d.getDate() + (Number(n) || 0));
+  return dataLocal(d);
+};
+
+var diferencaDias = function (a, b) {
+  if (!a || !b) return 0;
+  var da = new Date(String(a).slice(0, 10) + "T00:00:00");
+  var db = new Date(String(b).slice(0, 10) + "T00:00:00");
+  return Math.round((da - db) / (24 * 60 * 60 * 1000));
+};
+
 // Horario do colaborador para um dia da semana (0=domingo ... 6=sabado):
 // se ele tem escala semanal gravada, ela e' a autoridade (dia sem linha ou sem
 // horas = descanso); senao cai no fallback (dias_descanso + horario global).
@@ -114,14 +159,77 @@ var escalaDoDia = function (colab, mapaEscalas, diaSemana) {
   if (linhas && Object.keys(linhas).length > 0) {
     var linha = linhas[diaSemana];
     if (!linha || (!linha.hora_entrada && !linha.hora_saida)) return null;
-    return {
-      entrada: linha.hora_entrada,
-      saida: linha.hora_saida,
-      saida_almoco: linha.hora_saida_almoco || HORARIO_SAIDA_ALMOCO,
-      entrada_almoco: linha.hora_entrada_almoco || HORARIO_ENTRADA_ALMOCO,
-    };
+    return escalaDaLinha(linha);
   }
   return escalaFallback(colab, diaSemana);
+};
+
+// Horario que cobre uma DATA concreta, ja a contar turnos de varios dias:
+//   origem "inicio"  -> o turno comeca neste dia (tem registo proprio)
+//   origem "meio"    -> dia do meio de um turno comecado antes (sem registo)
+//   origem "fim"     -> dia em que o turno comecado antes termina (sem registo)
+//   origem "normal"  -> colaborador sem escala (fallback de um dia)
+// Devolve null quando a data e' descanso (e nao esta coberta por nenhum turno).
+var escalaNaData = function (colab, mapaEscalas, dataStr) {
+  var linhas = mapaEscalas[colab.id];
+  if (!linhas || Object.keys(linhas).length === 0) {
+    var dia = new Date(dataStr + "T00:00:00").getDay();
+    var fb = escalaFallback(colab, dia);
+    if (!fb) return null;
+    var diasFb = diasDoTurno(fb);
+    return {
+      origem: "normal",
+      escala: fb,
+      dataInicio: dataStr,
+      dataFim: somarDias(dataStr, diasFb),
+      dias: diasFb,
+    };
+  }
+
+  var base = new Date(dataStr + "T00:00:00");
+
+  // Prioridade 1: dia coberto por um turno de varios dias comecado antes. Um
+  // turno explicito (duracao_dias > 0) "manda" sobre a linha do proprio dia,
+  // para nunca haver dois turnos sobrepostos. Turnos nocturnos antigos
+  // (duracao 0) NAO entram aqui: nesses, cada dia tem a sua propria linha.
+  for (var k = 1; k <= 6; k++) {
+    var anterior = new Date(base);
+    anterior.setDate(anterior.getDate() - k);
+    var linhaAnt = linhas[anterior.getDay()];
+    if (!linhaAnt || (!linhaAnt.hora_entrada && !linhaAnt.hora_saida)) continue;
+    var diasAnt = Number(linhaAnt.duracao_dias) || 0;
+    if (diasAnt > 0 && diasAnt >= k) {
+      var escalaAnt = escalaDaLinha(linhaAnt);
+      var inicio = dataLocal(anterior);
+      escalaAnt.dataInicio = inicio;
+      escalaAnt.dataFim = somarDias(inicio, diasAnt);
+      return {
+        origem: k === diasAnt ? "fim" : "meio",
+        escala: escalaAnt,
+        dataInicio: inicio,
+        dataFim: escalaAnt.dataFim,
+        dias: diasAnt,
+      };
+    }
+  }
+
+  // Prioridade 2: hoje comeca um turno (linha propria com horas).
+  var linhaHoje = linhas[base.getDay()];
+  if (linhaHoje && (linhaHoje.hora_entrada || linhaHoje.hora_saida)) {
+    var escalaHoje = escalaDaLinha(linhaHoje);
+    var diasHoje = diasDoTurno(escalaHoje);
+    escalaHoje.dataInicio = dataStr;
+    escalaHoje.dataFim = somarDias(dataStr, diasHoje);
+    return {
+      origem: "inicio",
+      escala: escalaHoje,
+      dataInicio: dataStr,
+      dataFim: escalaHoje.dataFim,
+      dias: diasHoje,
+    };
+  }
+
+  return null;
 };
 
 // Carrega as escalas semanais de um conjunto de colaboradores:
@@ -139,6 +247,10 @@ var carregarMapaEscalas = async function (colaboradores) {
     mapa[l.colaborador_id][l.dia_semana] = {
       hora_entrada: l.hora_entrada || null,
       hora_saida: l.hora_saida || null,
+      duracao_dias: Number(l.duracao_dias) || 0,
+      tem_almoco: l.tem_almoco !== false,
+      hora_saida_almoco: l.hora_saida_almoco || null,
+      hora_entrada_almoco: l.hora_entrada_almoco || null,
     };
   }
   return mapa;
@@ -162,7 +274,7 @@ var turnoNocturno = function (escala) {
 var classificarEstado = function (horaEntrada, temSaida, data, escala) {
   var minutosEntrada = paraMinutos(horaEntrada);
   if (minutosEntrada === null) return "Ausente";
-  if (diaEmCurso(data, temSaida)) return "Em_Curso";
+  if (diaEmCurso(data, temSaida, escala && escala.dataFim)) return "Em_Curso";
   var minutosLimite = paraMinutos(escala && escala.entrada ? escala.entrada : HORARIO_ENTRADA);
   if (minutosLimite === null) return "Presente";
   return minutosEntrada > minutosLimite + TOLERANCIA_MINUTOS ? "Atrasado" : "Presente";
@@ -175,11 +287,11 @@ var observacaoAutomatica = function (horaEntrada, temSaida, data, escala) {
   var minutosLimite = paraMinutos(escala && escala.entrada ? escala.entrada : HORARIO_ENTRADA);
   var minutosSaida = paraMinutos(escala && escala.saida ? escala.saida : HORARIO_SAIDA);
   if (minutosEntrada === null) return "Falta automática: sem picagem no biómetro";
-  if (diaEmCurso(data, temSaida)) return "Registo automático do biómetro — em curso (ainda sem hora de saída)";
+  if (diaEmCurso(data, temSaida, escala && escala.dataFim)) return "Registo automático do biómetro — em curso (ainda sem hora de saída)";
   if (minutosLimite === null || minutosSaida === null) return "Registo automático do biómetro";
   if (minutosEntrada <= minutosLimite + TOLERANCIA_MINUTOS) return "Registo automático do biómetro";
   var atraso = minutosEntrada - (minutosLimite + TOLERANCIA_MINUTOS);
-  var jornada = minutosSaida - minutosLimite;
+  var jornada = minutosSaida - minutosLimite + diasDoTurno(escala) * 24 * 60;
   if (jornada < 0) jornada += 24 * 60;
   var saidaEsperada = deMinutos(minutosEntrada + jornada);
   return "Registo automático do biómetro — Atraso de " + atraso + " min (saída esperada " + saidaEsperada + ")";
@@ -306,6 +418,7 @@ var ehDiaUtil = function (dataStr) {
 // final do dia. So existe em dias uteis e em turnos que nao passam da meia-noite.
 // Devolve minutos desde a meia-noite (por omissao 11:00-14:00).
 var janelaAlmoco = function (escala, dataStr) {
+  if (escala && escala.tem_almoco === false) return null;
   if (!ehDiaUtil(dataStr) || turnoNocturno(escala)) return null;
   var esperadaSaida = paraMinutos((escala && escala.saida_almoco) || HORARIO_SAIDA_ALMOCO);
   var esperadaEntrada = paraMinutos((escala && escala.entrada_almoco) || HORARIO_ENTRADA_ALMOCO);
@@ -337,7 +450,7 @@ var atribuirAlmoco = function (entrada, saida, lista, escala, dataStr, offsetSai
     var p = lista[i];
     var m = paraMinutos(p.hora);
     if (m === null) continue;
-    var off = (p.dataStr && dataStr && p.dataStr > dataStr) ? 1440 : 0;
+    var off = (p.dataStr && dataStr ? Math.max(0, diferencaDias(p.dataStr, dataStr)) : 0) * 1440;
     var eff = m + off;
     if (eff <= mEntrada || eff >= mSaida) continue;
     if (Math.abs(eff - esperadaSaida) > JANELA_ALMOCO && Math.abs(eff - esperadaEntrada) > JANELA_ALMOCO) continue;
@@ -384,6 +497,7 @@ var atribuirHorarios = function (entradaActual, saidaActual, picagens, escala, d
   var entrada = entradaActual || null;
   var saida = saidaActual || null;
   var janela = janelaAlmoco(escala, dataStr);
+  var diasTurno = diasDoTurno(escala);
 
   var minutosEsperada = escala && escala.entrada ? paraMinutos(escala.entrada) : paraMinutos(HORARIO_ENTRADA);
 
@@ -407,12 +521,14 @@ var atribuirHorarios = function (entradaActual, saidaActual, picagens, escala, d
     }
   }
 
-  // offset da saida ja guardada (1440 se era do dia seguinte ao da entrada)
+  // offset da saida ja guardada (dias do turno; fallback para a comparacao de
+  // horas nos turnos antigos sem duracao gravada)
   var offsetSaida = 0;
   if (saida && entrada) {
     var mS0 = paraMinutos(saida);
     var mE0 = paraMinutos(entrada);
     if (mS0 !== null && mE0 !== null && mS0 < mE0) offsetSaida = 1440;
+    if (diasTurno > 0) offsetSaida = diasTurno * 1440;
   }
 
   var lista = picagens.slice().sort(function (a, b) { return a.ts - b.ts; });
@@ -421,7 +537,7 @@ var atribuirHorarios = function (entradaActual, saidaActual, picagens, escala, d
     var p = lista[i];
     var minutos = paraMinutos(p.hora);
     if (minutos === null) continue;
-    var offsetDia = (p.dataStr && dataStr && p.dataStr > dataStr) ? 1440 : 0;
+    var offsetDia = (p.dataStr && dataStr ? Math.max(0, diferencaDias(p.dataStr, dataStr)) : 0) * 1440;
     var minutosEff = minutos + offsetDia;
 
     if (!entrada) {
@@ -553,12 +669,22 @@ var mesmasHoras = function (a, b) {
   return Math.abs(Number(a) - Number(b)) < 0.011;
 };
 
-var calcularHorasTrabalhadas = function (horaEntrada, horaSaida) {
+// Horas trabalhadas entre a entrada e a saida. `dias` = numero de dias do
+// turno (0/omissao mantem o comportamento antigo, incluindo a passagem da
+// meia-noite inferida pela hora). Num turno de varios dias (ex.: Seg 08:00 ->
+// Qua 08:00) as horas incluem os dias todos.
+var calcularHorasTrabalhadas = function (horaEntrada, horaSaida, dias) {
   if (!horaEntrada || !horaSaida) return null;
   var entrada = new Date("1970-01-01T" + horaEntrada);
   var saida = new Date("1970-01-01T" + horaSaida);
   var diff = (saida - entrada) / (1000 * 60 * 60);
-  if (diff < 0) diff += 24;
+  if (dias === undefined || dias === null) {
+    if (diff < 0) diff += 24;
+  } else {
+    var n = Number(dias) || 0;
+    if (n === 0 && diff < 0) n = 1;
+    diff += n * 24;
+  }
   return Math.round(diff * 100) / 100;
 };
 
@@ -702,12 +828,24 @@ var sincronizar = async function (req, res) {
         return { hora: horaLocal(d), tipo: grupo.tipos[indice], ts: d, dataStr: dataLocal(d) };
       });
 
-      var diaSemanaGrupo = new Date(grupo.data + "T00:00:00").getDay();
-      var escalaGrupo = escalaDoDia(grupo.colab, mapaEscalas, diaSemanaGrupo);
+      var contextoGrupo = escalaNaData(grupo.colab, mapaEscalas, grupo.data);
+      var escalaGrupo = contextoGrupo ? contextoGrupo.escala : null;
+      var dataRegisto = grupo.data;
+      var coberto = contextoGrupo && (contextoGrupo.origem === "meio" || contextoGrupo.origem === "fim");
+
+      // Picagem num dia do meio/fim de um turno de varios dias: pertence ao
+      // registo unico do dia de INICIO (entrada no 1.o dia, saida no ultimo).
+      if (coberto) dataRegisto = contextoGrupo.dataInicio;
 
       var existente = await RegistoPresenca.findOne({
-        where: { colaborador_id: grupo.colab.id, data: grupo.data },
+        where: { colaborador_id: grupo.colab.id, data: dataRegisto },
       });
+
+      // Sem registo de inicio nao ha como saber a entrada: a picagem e' ruido.
+      if (coberto && !existente) {
+        await PicagemBiometrico.update({ processada: true, colaborador_id: grupo.colab.id }, { where: { id: { [Op.in]: grupo.ids } } });
+        continue;
+      }
 
       // Entrada, almoco e saida do dia, juntando as picagens novas com o que ja existe
       var horarios = atribuirHorarios(
@@ -715,12 +853,13 @@ var sincronizar = async function (req, res) {
         existente ? existente.hora_saida : null,
         picagensOrdenadas,
         escalaGrupo,
-        grupo.data,
+        dataRegisto,
         existente ? existente.hora_saida_almoco : null,
         existente ? existente.hora_entrada_almoco : null
       );
       var entrada = horarios.entrada;
       var saida = horarios.saida;
+      var diasTurno = diasDoTurno(escalaGrupo);
 
       // Sem entrada valida e sem registo: a picagem e' ruido (ex.: saida de um
       // turno nocturno que chegou de madrugada). Nao cria registo falso.
@@ -732,16 +871,16 @@ var sincronizar = async function (req, res) {
       if (!existente) {
         var novoRegisto = await RegistoPresenca.create({
           colaborador_id: grupo.colab.id,
-          data: grupo.data,
+          data: dataRegisto,
           hora_entrada: entrada,
           hora_saida: saida,
           hora_saida_almoco: horarios.saida_almoco,
           hora_entrada_almoco: horarios.entrada_almoco,
-          horas_trabalhadas: calcularHorasTrabalhadas(entrada, saida),
+          horas_trabalhadas: calcularHorasTrabalhadas(entrada, saida, diasTurno),
           horas_extras: 0,
-          estado: classificarEstado(entrada, !!saida, grupo.data, escalaGrupo),
+          estado: classificarEstado(entrada, !!saida, dataRegisto, escalaGrupo),
           metodo: "Biometrico",
-          observacoes: observacaoAutomatica(entrada, !!saida, grupo.data, escalaGrupo),
+          observacoes: observacaoAutomatica(entrada, !!saida, dataRegisto, escalaGrupo),
         });
         try { await sincronizarPresenca(novoRegisto); } catch (bancoErr) { console.log("Aviso banco horas:", bancoErr.message); }
         registosCriados++;
@@ -764,18 +903,18 @@ var sincronizar = async function (req, res) {
         // biometro; estados manuais como Licenca/Ferias sao preservados.
         var novoEstado = existente.estado;
         if (existente.estado === "Ausente" || existente.estado === "Atrasado" || existente.estado === "Presente" || existente.estado === "Em_Curso") {
-          novoEstado = classificarEstado(entrada, !!saida, grupo.data, escalaGrupo);
+          novoEstado = classificarEstado(entrada, !!saida, dataRegisto, escalaGrupo);
         }
         var novaObs = existente.observacoes;
         if (ehObservacaoAutomatica(novaObs)) {
-          novaObs = observacaoAutomatica(entrada, !!saida, grupo.data, escalaGrupo);
+          novaObs = observacaoAutomatica(entrada, !!saida, dataRegisto, escalaGrupo);
         }
         await existente.update({
           hora_entrada: entrada,
           hora_saida: saida,
           hora_saida_almoco: horarios.saida_almoco,
           hora_entrada_almoco: horarios.entrada_almoco,
-          horas_trabalhadas: calcularHorasTrabalhadas(entrada, saida),
+          horas_trabalhadas: calcularHorasTrabalhadas(entrada, saida, diasTurno),
           metodo: existente.metodo === "Biometrico" ? "Biometrico" : existente.metodo,
           estado: novoEstado,
           observacoes: novaObs,
@@ -920,10 +1059,13 @@ var marcarAusentesAutomaticos = async function (colaboradores, mapaEscalas, desd
       if (desligamento && dataStr > desligamento) continue;
       // Feriado: nunca marca ausente
       if (datasFeriado[dataStr]) continue;
-      // Dia de descanso do colaborador (escala semanal ou dias_descanso)
-      var diaSemana = new Date(dataStr + "T00:00:00").getDay();
-      var escalaDia = escalaDoDia(colab, mapaEscalas, diaSemana);
-      if (!escalaDia) continue;
+      // Dia de descanso do colaborador (escala semanal ou dias_descanso). Nos
+      // turnos de varios dias, os dias do meio e o dia de saida nao sao faltas:
+      // o turno inteiro e um unico registo no dia de inicio.
+      var contextoDia = escalaNaData(colab, mapaEscalas, dataStr);
+      if (!contextoDia) continue;
+      if (contextoDia.origem === "meio" || contextoDia.origem === "fim") continue;
+      var escalaDia = contextoDia.escala;
       // Antes da primeira picagem nao ha falta — mas so para os ids da lista
       // IDS_DESDE_PRIMEIRA_PICAGEM (quem foi cadastrado no aparelho a meio do mes)
       var primeiraDoColab = primeiraDe[chaveBio(colab.id_biometrico)];
@@ -1062,18 +1204,29 @@ var reclassificarAutomaticos = async function (desdeStr) {
     var colab = colabById[colabId];
     if (!colab) continue;
 
-    var diaSemana = new Date(dataStr + "T00:00:00").getDay();
-    var escala = escalaDoDia(colab, mapaEscalas, diaSemana);
-    var lista = picagensPorDia[chave];
-    if (turnoNocturno(escala)) {
-      var dSeguinte = new Date(dataStr + "T00:00:00");
-      dSeguinte.setDate(dSeguinte.getDate() + 1);
-      var picagensSeguinte = picagensPorDia[colabId + "|" + dataLocal(dSeguinte)] || [];
-      for (var ps2 = 0; ps2 < picagensSeguinte.length; ps2++) {
-        if (paraMinutos(picagensSeguinte[ps2].hora) !== null && paraMinutos(picagensSeguinte[ps2].hora) < 12 * 60) {
-          lista.push(picagensSeguinte[ps2]);
-        }
+    var contexto = escalaNaData(colab, mapaEscalas, dataStr);
+    var escala = contexto ? contexto.escala : escalaDoDia(colab, mapaEscalas, new Date(dataStr + "T00:00:00").getDay());
+    // Dia do meio/fim de um turno de varios dias: o registo unico vive no dia
+    // de inicio, por isso nao se cria aqui um registo separado.
+    if (contexto && (contexto.origem === "meio" || contexto.origem === "fim")) continue;
+
+    var lista = [];
+    var dataFimTurno = contexto ? contexto.dataFim : dataStr;
+    var diasTurno = contexto ? contexto.dias : 0;
+    var cursor = new Date(dataStr + "T00:00:00");
+    var limite = new Date((dataFimTurno || dataStr) + "T00:00:00");
+    while (cursor <= limite) {
+      var cursorStr = dataLocal(cursor);
+      var doDia = picagensPorDia[colabId + "|" + cursorStr] || [];
+      var diaOffset = diferencaDias(cursorStr, dataStr);
+      for (var pd = 0; pd < doDia.length; pd++) {
+        // Turnos nocturnos antigos (sem duracao explicita): da madrugada do dia
+        // seguinte so entram as picagens antes do meio-dia (o resto pertence ao
+        // dia novo).
+        if (diaOffset === 1 && (Number(escala && escala.duracao_dias) || 0) === 0 && paraMinutos(doDia[pd].hora) !== null && paraMinutos(doDia[pd].hora) >= 12 * 60) continue;
+        lista.push(doDia[pd]);
       }
+      cursor.setDate(cursor.getDate() + 1);
     }
 
     var horariosNovos = atribuirHorarios(null, null, lista, escala, dataStr, null, null);
@@ -1087,7 +1240,7 @@ var reclassificarAutomaticos = async function (desdeStr) {
         hora_saida: horariosNovos.saida,
         hora_saida_almoco: horariosNovos.saida_almoco,
         hora_entrada_almoco: horariosNovos.entrada_almoco,
-        horas_trabalhadas: calcularHorasTrabalhadas(horariosNovos.entrada, horariosNovos.saida),
+        horas_trabalhadas: calcularHorasTrabalhadas(horariosNovos.entrada, horariosNovos.saida, diasTurno),
         horas_extras: 0,
         estado: classificarEstado(horariosNovos.entrada, !!horariosNovos.saida, dataStr, escala),
         metodo: "Biometrico",
@@ -1109,22 +1262,28 @@ var reclassificarAutomaticos = async function (desdeStr) {
     var data = dataLocal(registo.data);
 
     var colabReg = colabById[registo.colaborador_id] || { dias_descanso: null };
-    var diaSemanaReg = new Date(data + "T00:00:00").getDay();
-    var escala = escalaDoDia(colabReg, mapaEscalas, diaSemanaReg);
+    var contextoReg = escalaNaData(colabReg, mapaEscalas, data);
+    // Registo num dia do meio/fim de um turno: o registo unico e' o do dia de
+    // inicio. Nao se reclassifica este (o passo 3 limpa os automaticos antigos).
+    if (contextoReg && (contextoReg.origem === "meio" || contextoReg.origem === "fim")) continue;
+    var escala = contextoReg ? contextoReg.escala : escalaDoDia(colabReg, mapaEscalas, new Date(data + "T00:00:00").getDay());
+    var diasTurnoReg = contextoReg ? contextoReg.dias : 0;
 
-    // Picagens do dia + (turnos nocturnos) madrugada do dia seguinte
-    var picagensDoDia = picagensPorDia[registo.colaborador_id + "|" + data] || [];
-    var listaPicagens = picagensDoDia.slice();
-    if (turnoNocturno(escala)) {
-      var dSeguinte = new Date(data + "T00:00:00");
-      dSeguinte.setDate(dSeguinte.getDate() + 1);
-      var dataSeguinte = dataLocal(dSeguinte);
-      var picagensSeguinte = picagensPorDia[registo.colaborador_id + "|" + dataSeguinte] || [];
-      for (var ps = 0; ps < picagensSeguinte.length; ps++) {
-        if (paraMinutos(picagensSeguinte[ps].hora) !== null && paraMinutos(picagensSeguinte[ps].hora) < 12 * 60) {
-          listaPicagens.push(picagensSeguinte[ps]);
-        }
+    // Picagens do dia + restantes dias do turno (madrugada do dia seguinte nos
+    // turnos nocturnos; todos os dias nos turnos de varios dias).
+    var listaPicagens = [];
+    var dataFimReg = contextoReg ? contextoReg.dataFim : data;
+    var cursorReg = new Date(data + "T00:00:00");
+    var limiteReg = new Date((dataFimReg || data) + "T00:00:00");
+    while (cursorReg <= limiteReg) {
+      var cursorRegStr = dataLocal(cursorReg);
+      var doDiaReg = picagensPorDia[registo.colaborador_id + "|" + cursorRegStr] || [];
+      var offsetReg = diferencaDias(cursorRegStr, data);
+      for (var pr = 0; pr < doDiaReg.length; pr++) {
+        if (offsetReg === 1 && (Number(escala && escala.duracao_dias) || 0) === 0 && paraMinutos(doDiaReg[pr].hora) !== null && paraMinutos(doDiaReg[pr].hora) >= 12 * 60) continue;
+        listaPicagens.push(doDiaReg[pr]);
       }
+      cursorReg.setDate(cursorReg.getDate() + 1);
     }
 
     var horarios = atribuirHorarios(
@@ -1150,7 +1309,7 @@ var reclassificarAutomaticos = async function (desdeStr) {
     // Sem saida final (ex.: chegaram so as picagens da manha/almoco) as horas
     // ficam em branco ate a picagem de saida — nao se mantem as horas erradas
     // que o algoritmo antigo calculou usando a volta do almoco como saida.
-    var novasHoras = calcularHorasTrabalhadas(entrada, saida);
+    var novasHoras = calcularHorasTrabalhadas(entrada, saida, diasTurnoReg);
 
     if (
       novoEstado === registo.estado &&
@@ -1182,6 +1341,26 @@ var reclassificarAutomaticos = async function (desdeStr) {
   // (mudou a escala/ficha). So toca os automaticos: sem hora de entrada, nunca
   // corrigidos a mao e ainda nao processados na folha.
   var removidos = 0;
+
+  // 3.0) Turno de varios dias: um dia que passou a ser "meio" ou "fim" do turno
+  // deixa de ter registo proprio. Remove presencas/faltas automaticas antigas
+  // desse dia (ex.: a escala mudou de normal para turno de 2 dias). Registos
+  // corrigidos a mao ou ja processados na folha nunca sao tocados.
+  for (var rc = 0; rc < registos.length; rc++) {
+    var regC = registos[rc];
+    var colabC = colabById[regC.colaborador_id];
+    if (!colabC) continue;
+    if (regC.ajustado_manual || regC.processada || regC.justificado) continue;
+    if (regC.metodo !== "Biometrico") continue;
+    if (["Ausente", "Presente", "Atrasado", "Em_Curso"].indexOf(regC.estado) === -1) continue;
+    var ctxC = escalaNaData(colabC, mapaEscalas, dataLocal(regC.data));
+    if (!ctxC || (ctxC.origem !== "meio" && ctxC.origem !== "fim")) continue;
+    await regC.destroy();
+    try { await removerMovimentosDoRegisto(regC.id, regC.colaborador_id); } catch (bancoErr) { console.log("Aviso banco horas:", bancoErr.message); }
+    regC.__removido = true;
+    removidos++;
+  }
+
   var feriadosTodos = await Feriado.findAll({ attributes: ["data"] });
   var datasFeriadoTodos = {};
   for (var ft = 0; ft < feriadosTodos.length; ft++) {
@@ -1190,6 +1369,7 @@ var reclassificarAutomaticos = async function (desdeStr) {
 
   for (var r2 = 0; r2 < registos.length; r2++) {
     var reg = registos[r2];
+    if (reg.__removido) continue;
     if (reg.estado !== "Ausente" || reg.hora_entrada || reg.processada) continue;
     var dataReg = dataLocal(reg.data);
     if (datasFeriadoTodos[dataReg]) {
@@ -1210,8 +1390,8 @@ var reclassificarAutomaticos = async function (desdeStr) {
         removidos++;
         continue;
       }
-      var diaSemanaReg2 = new Date(dataReg + "T00:00:00").getDay();
-      if (!escalaDoDia(colabReg2, mapaEscalas, diaSemanaReg2)) {
+      var contextoReg2 = escalaNaData(colabReg2, mapaEscalas, dataReg);
+      if (!contextoReg2 || contextoReg2.origem === "meio" || contextoReg2.origem === "fim") {
         await reg.destroy();
         try { await removerMovimentosDoRegisto(reg.id, reg.colaborador_id); } catch (bancoErr) { console.log("Aviso banco horas:", bancoErr.message); }
         removidos++;
@@ -1278,6 +1458,9 @@ module.exports = {
   picagens,
   reclassificarAutomaticos,
   escalaFallback,
+  escalaDoDia,
+  escalaNaData,
+  diasDoTurno,
   // Funcoes puras exportadas para testar a regra da tolerancia de 15 minutos
   // e o prolongamento da saida esperada sem precisar de base de dados.
   paraMinutos,

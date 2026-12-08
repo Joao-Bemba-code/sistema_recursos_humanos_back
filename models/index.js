@@ -337,6 +337,32 @@ var syncDatabase = async () => {
       console.log(" Aviso: tabela 'banco_horas_movimentos':", bancoErr.message);
     }
 
+    // Escalas: turnos de varios dias + almoco configuravel por dia (idempotente).
+    try {
+      await EscalaSemanal.sync();
+      var colunasEscala = await sequelize.query("SHOW COLUMNS FROM `escalas_semanais`");
+      var linhasEscala = Array.isArray(colunasEscala[0]) ? colunasEscala[0] : colunasEscala;
+      var nomesEscala = linhasEscala.map(function (c) { return c.Field; });
+      if (nomesEscala.indexOf("duracao_dias") === -1) {
+        await sequelize.query("ALTER TABLE `escalas_semanais` ADD COLUMN `duracao_dias` INT NOT NULL DEFAULT 0");
+        console.log(" Coluna 'duracao_dias' de escalas_semanais adicionada!");
+      }
+      if (nomesEscala.indexOf("tem_almoco") === -1) {
+        await sequelize.query("ALTER TABLE `escalas_semanais` ADD COLUMN `tem_almoco` BOOLEAN NOT NULL DEFAULT true");
+        console.log(" Coluna 'tem_almoco' de escalas_semanais adicionada!");
+      }
+      if (nomesEscala.indexOf("hora_saida_almoco") === -1) {
+        await sequelize.query("ALTER TABLE `escalas_semanais` ADD COLUMN `hora_saida_almoco` VARCHAR(5) NULL");
+        console.log(" Coluna 'hora_saida_almoco' de escalas_semanais adicionada!");
+      }
+      if (nomesEscala.indexOf("hora_entrada_almoco") === -1) {
+        await sequelize.query("ALTER TABLE `escalas_semanais` ADD COLUMN `hora_entrada_almoco` VARCHAR(5) NULL");
+        console.log(" Coluna 'hora_entrada_almoco' de escalas_semanais adicionada!");
+      }
+    } catch (escalaErr) {
+      console.log(" Aviso: problema ao preparar colunas de escalas:", escalaErr.message);
+    }
+
     try {
       var resultado = await sequelize.query("SHOW COLUMNS FROM `registos_presenca`");
       var colunas = Array.isArray(resultado[0]) ? resultado[0] : resultado;

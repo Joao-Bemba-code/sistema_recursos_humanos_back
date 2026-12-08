@@ -698,6 +698,10 @@ var estatisticas = async function (req, res) {
       }
       meuId = colab.id;
       whereAloc.colaborador_id = colab.id;
+    } else if (req.query.colaborador_id) {
+      // Gestor a ver o desempenho de um colaborador especifico (incl. ele mesmo).
+      meuId = req.query.colaborador_id;
+      whereAloc.colaborador_id = req.query.colaborador_id;
     } else if (req.query.unidade_id || req.query.departamento_id) {
       var idsStats = null;
       if (req.query.unidade_id) {
@@ -1203,6 +1207,11 @@ var removerAlocacao = async function (req, res) {
 // ==================== INICIAR (colaborador) ====================
 
 async function iniciarAlocacaoInterna(req, tarefa, aloc) {
+  // So o proprio colaborador atribuido pode iniciar (mesmo que tambem seja gestor).
+  var meuColab = await meuColaborador(req);
+  if (!meuColab || String(meuColab.id) !== String(aloc.colaborador_id)) {
+    return { erro: "Apenas o colaborador atribuido pode iniciar esta tarefa" };
+  }
   if (aloc.estado !== "Pendente") {
     return { erro: "Apenas atribuicoes pendentes podem ser iniciadas" };
   }
@@ -1304,6 +1313,13 @@ var terminar = async function (req, res) {
     if (carregada.erro) return res.status(carregada.erro.status).json({ error: carregada.erro.mensagem });
     var aloc = carregada.aloc;
 
+    // So o proprio colaborador atribuido pode terminar (mesmo que tambem
+    // seja gestor/admin). Um gestor nao termina em nome de outro.
+    var meuColabTerminar = await meuColaborador(req);
+    if (!meuColabTerminar || String(meuColabTerminar.id) !== String(aloc.colaborador_id)) {
+      return res.status(403).json({ error: "Apenas o colaborador atribuido pode marcar a tarefa como terminada" });
+    }
+
     if (["Em_curso", "Reaberta"].indexOf(aloc.estado) === -1) {
       return res.status(400).json({
         error: "Apenas atribuicoes em curso podem ser terminadas (estado actual: " + aloc.estado + ")",
@@ -1368,13 +1384,17 @@ var justificarAlocacao = async function (req, res) {
   try {
     var ctx = await carregarTarefa(req);
     if (ctx.erro) return res.status(ctx.erro.status).json({ error: ctx.erro.mensagem });
-    if (ctx.gestor) {
-      return res.status(403).json({ error: "A justificativa e apresentada pelo colaborador atribuido" });
-    }
 
     var carregada = await carregarAlocacao(req, ctx.tarefa, req.params.alocId);
     if (carregada.erro) return res.status(carregada.erro.status).json({ error: carregada.erro.mensagem });
     var aloc = carregada.aloc;
+
+    // Quem justifica e' o proprio colaborador atribuido (mesmo que tambem
+    // seja gestor/admin). Um gestor nao justifica em nome de outro.
+    var meuColab = await meuColaborador(req);
+    if (!meuColab || String(meuColab.id) !== String(aloc.colaborador_id)) {
+      return res.status(403).json({ error: "A justificativa e apresentada pelo colaborador atribuido" });
+    }
 
     if (["Pendente", "Em_curso", "Reaberta", "Atrasada"].indexOf(aloc.estado) === -1) {
       return res.status(400).json({ error: "Esta atribuicao nao pode receber uma justificativa" });

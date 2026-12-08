@@ -168,7 +168,8 @@ function horarioDeEscalas(escalas) {
   var grupos = {};
   (escalas || []).forEach(function (e) {
     if (!e.hora_entrada && !e.hora_saida) return;
-    var chave = horaCurta(e.hora_entrada) + "-" + horaCurta(e.hora_saida);
+    var duracao = Number(e.duracao_dias) || 0;
+    var chave = horaCurta(e.hora_entrada) + "-" + horaCurta(e.hora_saida) + (duracao > 0 ? " (+" + duracao + "d)" : "");
     if (!grupos[chave]) grupos[chave] = [];
     grupos[chave].push(Number(e.dia_semana));
   });
