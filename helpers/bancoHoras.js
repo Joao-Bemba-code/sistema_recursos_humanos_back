@@ -59,7 +59,19 @@ var obterHorarioPrevisto = async function (colaborador_id, data) {
   }
   var entrada = escala && escala.hora_entrada ? String(escala.hora_entrada).slice(0, 5) : "08:00";
   var saida = escala && escala.hora_saida ? String(escala.hora_saida).slice(0, 5) : "16:00";
-  var horas = duracaoHoras(entrada, saida);
+  var diasTurno = escala ? (Number(escala.duracao_dias) || 0) : 0;
+  var horas;
+  if (diasTurno > 0) {
+    // Turno de varios dias (ex.: Seg 08:00 -> Qua 08:00): a jornada inclui
+    // todos os dias ate a saida.
+    var mEntrada = paraMinutos(entrada);
+    var mSaida = paraMinutos(saida);
+    horas = mEntrada === null || mSaida === null
+      ? null
+      : arredondar((mSaida - mEntrada + diasTurno * 24 * 60) / 60);
+  } else {
+    horas = duracaoHoras(entrada, saida);
+  }
   if (horas === null || horas <= 0) {
     entrada = "08:00";
     saida = "16:00";

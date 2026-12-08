@@ -23,6 +23,7 @@ var {
   PicagemBiometrico,
   Feriado,
   Aviso,
+  EscalaSemanal,
 } = require("../models");
 var { proximoNumeroColaborador } = require("../helpers/numeroColaborador");
 
@@ -49,6 +50,7 @@ var ORGANIZACOES = [
       { nome: "Tecnologia de Informação", codigo: "TESTE-DEP-TI", responsavel: "João Silva" },
       { nome: "Recursos Humanos", codigo: "TESTE-DEP-RH", responsavel: "Luísa Fernandes" },
       { nome: "Financeiro", codigo: "TESTE-DEP-FIN", responsavel: "Pedro Bunga" },
+      { nome: "Segurança", codigo: "TESTE-DEP-SEG", responsavel: "Joaquim Segurança" },
     ],
     seccoes: [
       { departamento: "TESTE-DEP-TI", nome: "Desenvolvimento", codigo: "TESTE-SEC-DEV", responsavel: "João Silva" },
@@ -66,6 +68,9 @@ var ORGANIZACOES = [
       { nome: "Helena Crédito", email: "helena.credito@cenffor.com", genero: "F", admissao: "2023-06-01", dept: "TESTE-DEP-FIN", unidade: "Soluções Digitais", salario: 700000, semFaltas: true },
       // Segunda colaboradora elegível, sem crédito aprovado, para novos testes.
       { nome: "Marina Crédito", email: "marina.credito@cenffor.com", genero: "F", admissao: "2023-06-01", dept: "TESTE-DEP-FIN", unidade: "Soluções Digitais", salario: 700000, semFaltas: true },
+      // Segurança com turno de vários dias (fica na empresa): entra segunda às
+      // 08:00 e sai quarta às 08:00. Os dias do meio não contam como falta.
+      { nome: "Joaquim Segurança", email: "joaquim.seguranca@cenffor.com", genero: "M", admissao: "2024-07-01", dept: "TESTE-DEP-SEG", unidade: "Artes Gráficas", salario: 390000, turnoLongo: { dia_semana: 1, entrada: "08:00", saida: "08:00", duracao_dias: 2 } },
     ],
   },
   {
@@ -337,11 +342,122 @@ var garantirPresencasEBiometria = async function (colab, idBio, dias, opcoes) {
   return { presencas: criadosPresenca, picagens: criadosPicagem };
 };
 
+// Escala semanal por omissao: segunda a sexta 08:00-16:00 com almoco
+// 12:00-13:00. So grava se o colaborador ainda nao tiver escala nenhuma, para
+// nao apagar alteracoes feitas no ecra de Escalas.
+var garantirEscalaPadrao = async function (colab) {
+  var existentes = await EscalaSemanal.count({ where: { colaborador_id: colab.id } });
+  if (existentes > 0) return 0;
+  var criadas = 0;
+  for (var d = 1; d <= 5; d++) {
+    await EscalaSemanal.create({
+      colaborador_id: colab.id,
+      dia_semana: d,
+      hora_entrada: "08:00",
+      hora_saida: "16:00",
+      duracao_dias: 0,
+      tem_almoco: true,
+      hora_saida_almoco: "12:00",
+      hora_entrada_almoco: "13:00",
+    });
+    criadas++;
+  }
+  return criadas;
+};
+
+// Escala de turno de varios dias (ex.: seguranca): comeca na segunda as 08:00 e
+// sai dois dias depois (quarta as 08:00), a repetir todas as semanas. Sem
+// almoco — o colaborador fica na empresa e o almoco nao e' picado.
+var garantirEscalaTurnoLongo = async function (colab, turno) {
+  var existentes = await EscalaSemanal.count({ where: { colaborador_id: colab.id } });
+  if (existentes > 0) return 0;
+  await EscalaSemanal.create({
+    colaborador_id: colab.id,
+    dia_semana: turno.dia_semana,
+    hora_entrada: turno.entrada,
+    hora_saida: turno.saida,
+    duracao_dias: turno.duracao_dias,
+    tem_almoco: false,
+    hora_saida_almoco: null,
+    hora_entrada_almoco: null,
+  });
+  return 1;
+};
+
+// Presencas coerentes com o turno longo: um registo por cada inicio de turno
+// dentro da janela (entrada no 1.o dia, saida no ultimo) + as duas picagens.
+// Os dias do meio nao tem registo nem falta.
+var garantirPresencasTurnoLongo = async function (colab, idBio, dias, turno) {
+  var criadosPresenca = 0;
+  var criadosPicagem = 0;
+
+  for (var i = 0; i < dias.length; i++) {
+    var data = dias[i];
+    if (new Date(data + "T00:00:00").getDay() !== turno.dia_semana) continue;
+
+    var [, criada] = await RegistoPresenca.findOrCreate({
+      where: { colaborador_id: colab.id, data: data },
+      defaults: {
+        data: data,
+        hora_entrada: turno.entrada,
+        hora_saida: turno.saida,
+        horas_trabalhadas: turno.duracao_dias * 24,
+        horas_extras: 0,
+        estado: "Presente",
+        metodo: "Biometrico",
+        observacoes: "Registo automático do biómetro",
+        justificado: false,
+        processada: true,
+        processada_mes: new Date(data + "T00:00:00").getMonth() + 1,
+        processada_ano: new Date(data + "T00:00:00").getFullYear(),
+      },
+    });
+    if (criada) {
+      criadosPresenca++;
+    } else {
+      // Corrige horas de execucoes antigas do seed (72h em vez de 48h).
+      var reg = await RegistoPresenca.findOne({ where: { colaborador_id: colab.id, data: data } });
+      if (reg && reg.metodo === "Biometrico" && Number(reg.horas_trabalhadas) !== turno.duracao_dias * 24) {
+        await reg.update({ horas_trabalhadas: turno.duracao_dias * 24 });
+      }
+    }
+
+    var saidaData = new Date(data + "T00:00:00");
+    saidaData.setDate(saidaData.getDate() + turno.duracao_dias);
+    var saidaTexto = isoData(saidaData);
+    var momentos = [
+      { hora: turno.entrada, tipo: 0 },
+      { hora: turno.saida, tipo: 1, dia: saidaTexto },
+    ];
+    for (var m = 0; m < momentos.length; m++) {
+      var dataHora = new Date((momentos[m].dia || data) + "T" + momentos[m].hora + ":00");
+      var cruda = JSON.stringify({
+        id_biometrico: idBio,
+        userId: idBio,
+        recordTime: dataHora.toISOString(),
+        tipo: momentos[m].tipo,
+      }).slice(0, 490);
+      var [, novaPicagem] = await PicagemBiometrico.findOrCreate({
+        where: { id_biometrico: idBio, data_hora: dataHora },
+        defaults: {
+          colaborador_id: colab.id,
+          tipo: momentos[m].tipo,
+          raw: cruda,
+          processada: true,
+        },
+      });
+      if (novaPicagem) criadosPicagem++;
+    }
+  }
+
+  return { presencas: criadosPresenca, picagens: criadosPicagem };
+};
+
 var main = async function () {
   try {
     await sequelize.authenticate();
     var dias = await diasUteisRecentes(15);
-    var totais = { presencas: 0, picagens: 0, contratos: 0, comunicados: 0 };
+    var totais = { presencas: 0, picagens: 0, contratos: 0, comunicados: 0, escalas: 0 };
     var resumo = [];
 
     for (var oi = 0; oi < ORGANIZACOES.length; oi++) {
@@ -506,12 +622,22 @@ var main = async function () {
         });
         if (contrato[1]) totais.contratos++;
 
-        var assiduidade = await garantirPresencasEBiometria(colabFinal, idBio, dias, { semFaltas: !!info.cfg.semFaltas });
+        var assiduidade;
+        if (info.cfg.turnoLongo) {
+          assiduidade = await garantirPresencasTurnoLongo(colabFinal, idBio, dias, info.cfg.turnoLongo);
+          totais.escalas += await garantirEscalaTurnoLongo(colabFinal, info.cfg.turnoLongo);
+        } else {
+          assiduidade = await garantirPresencasEBiometria(colabFinal, idBio, dias, { semFaltas: !!info.cfg.semFaltas });
+          totais.escalas += await garantirEscalaPadrao(colabFinal);
+        }
         totais.presencas += assiduidade.presencas;
         totais.picagens += assiduidade.picagens;
 
         linhas.push("    " + info.cfg.nome + " <" + info.cfg.email + "> " +
           colabFinal.numero_colaborador + " | bio=" + idBio + " | " + numeroContrato +
+          " | " + (info.cfg.turnoLongo
+            ? "turno +" + info.cfg.turnoLongo.duracao_dias + " dias (sem almoco)"
+            : "escala 08:00-16:00") +
           " | " + SENHA_COLABORADOR);
       }
 
@@ -575,6 +701,8 @@ var main = async function () {
       " (metodo Biometrico, inclui absentismos)");
     console.log("Picagens biometricas criadas: " + totais.picagens +
       " (ja processadas - nao e preciso iniciar a ponte)");
+    console.log("Escalas semanais criadas: " + totais.escalas +
+      " (inclui o turno de varios dias do Joaquim Segurança)");
     console.log("Comunicados de teste criados: " + totais.comunicados +
       " (portal mostra apenas os 5 mais recentes)");
     console.log("Suporte (plataforma): suporte@sg-hr.ao / " + SENHA_SUPORTE +
