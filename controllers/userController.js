@@ -62,6 +62,7 @@ var list = async function (req, res) {
       include: [
         { model: Perfil, as: "perfil", attributes: ["id", "nome", "nivel"] },
         { model: Perfil, as: "perfis_extra", attributes: ["id", "nome", "nivel"] },
+        { model: Colaborador, as: "colaborador", attributes: ["id", "nome_completo", "numero_colaborador"] },
       ],
       attributes: { exclude: ["password", "token_reset", "token_reset_expira"] },
       order: [["nome_completo", "ASC"]],
@@ -85,6 +86,8 @@ var list = async function (req, res) {
         perfil_id: u.perfil_id,
         perfil: u.perfil || null,
         perfis: perfis,
+        colaborador_id: u.colaborador ? u.colaborador.id : null,
+        colaborador: u.colaborador ? { id: u.colaborador.id, nome_completo: u.colaborador.nome_completo, numero_colaborador: u.colaborador.numero_colaborador } : null,
       });
     });
 
@@ -236,6 +239,8 @@ var create = async function (req, res) {
       if (!(req.utilizador && req.utilizador.super_admin)) {
         whereColab.organizacao_id = req.organizacao_id || ORG_INEXISTENTE;
       }
+      // Garante que o colaborador nao fica ligado a outra conta, e liga a esta.
+      await Colaborador.update({ utilizador_id: null }, { where: whereColab });
       await Colaborador.update({ utilizador_id: novoUtilizador.id }, { where: whereColab });
     }
 
@@ -348,8 +353,30 @@ var update = async function (req, res) {
 
     await utilizador.update(dadosActualizar);
 
+    // Vincular / desvincular colaborador (permite que um admin/gestor tambem
+    // seja colaborador e receba/atribua tarefas a si mesmo).
+    if (Object.prototype.hasOwnProperty.call(req.body, "colaborador_id")) {
+      var novoColabId = req.body.colaborador_id || null;
+      var whereOrg = (!(req.utilizador && req.utilizador.super_admin))
+        ? { organizacao_id: req.organizacao_id || ORG_INEXISTENTE }
+        : {};
+
+      // Remove ligacao anterior deste utilizador (se houver).
+      await Colaborador.update({ utilizador_id: null }, { where: Object.assign({ utilizador_id: id }, whereOrg) });
+
+      if (novoColabId) {
+        var whereColabLink = Object.assign({ id: novoColabId }, whereOrg);
+        // Garante que o colaborador nao fica ligado a outra conta.
+        await Colaborador.update({ utilizador_id: null }, { where: whereColabLink });
+        await Colaborador.update({ utilizador_id: id }, { where: whereColabLink });
+      }
+    }
+
     var actualizado = await Utilizador.findByPk(id, {
-      include: [{ model: Perfil, as: "perfil" }],
+      include: [
+        { model: Perfil, as: "perfil" },
+        { model: Colaborador, as: "colaborador", attributes: ["id", "nome_completo", "numero_colaborador"] },
+      ],
       attributes: { exclude: ["password", "token_reset", "token_reset_expira"] },
     });
 
