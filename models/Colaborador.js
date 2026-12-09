@@ -107,8 +107,10 @@ var Colaborador = sequelize.define("Colaborador", {
     type: DataTypes.STRING(100),
     allowNull: true,
   },
+  // 42 e suficiente para o IBAN com espacos ou pontos (max. 34 digitos +
+  // separadores). O controlador grava sempre sem separadores.
   iban: {
-    type: DataTypes.STRING(30),
+    type: DataTypes.STRING(42),
     allowNull: true,
   },
   habilitacoes: {

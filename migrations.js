@@ -292,6 +292,10 @@ var migrations = async function () {
 
     // ==================== COLABORADORES ====================
     await alterarColuna("colaboradores", "nome_completo", "VARCHAR(200) NULL");
+    // IBAN com separadores (espacos/pontos) passa de 30 caracteres e era
+    // cortado pela coluna antiga. 42 cobre o IBAN 34 + separadores.
+    await alterarColuna("colaboradores", "iban", "VARCHAR(42) NULL");
+    await alterarColuna("colaboradores", "conta_bancaria", "VARCHAR(42) NULL");
     await adicionarColuna("colaboradores", "id_biometrico", "VARCHAR(30) NULL");
     // Usada nos contratos ("de nacionalidade ...").
     await adicionarColuna("colaboradores", "nacionalidade", "VARCHAR(100) NULL");
