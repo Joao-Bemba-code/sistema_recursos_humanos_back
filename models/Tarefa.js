@@ -304,4 +304,42 @@ var TarefaEvento = sequelize.define("TarefaEvento", {
   timestamps: true,
 });
 
-module.exports = { Tarefa, TarefaEvento, TarefaAlocacao };
+// Rascunho de uma tarefa ainda por atribuir. Fica numa tabela propria para nao
+// contaminar a listagem/estatisticas das tarefas reais: o gestor pode guardar
+// o formulario a meio (sem colaborador ou sem titulo) e continuar mais tarde.
+// Os dados do formulario ficam em JSON e pertencem apenas a quem os criou.
+var TarefaRascunho = sequelize.define("TarefaRascunho", {
+  id: {
+    type: DataTypes.UUID,
+    defaultValue: DataTypes.UUIDV4,
+    primaryKey: true,
+  },
+  organizacao_id: {
+    type: DataTypes.UUID,
+    allowNull: false,
+  },
+  utilizador_id: {
+    type: DataTypes.UUID,
+    allowNull: false,
+    comment: "Gestor que criou o rascunho (so ele o ve)",
+  },
+  titulo: {
+    type: DataTypes.STRING(200),
+    allowNull: true,
+    comment: "Copia do titulo para facilitar a listagem (pode estar vazio)",
+  },
+  dados: {
+    type: DataTypes.JSON,
+    allowNull: false,
+    comment: "Estado completo do formulario: titulo, descricao, prioridade e alocacoes",
+  },
+}, {
+  tableName: "tarefa_rascunhos",
+  timestamps: true,
+  indexes: [
+    { fields: ["organizacao_id", "utilizador_id"] },
+    { fields: ["updatedAt"] },
+  ],
+});
+
+module.exports = { Tarefa, TarefaEvento, TarefaAlocacao, TarefaRascunho };

@@ -618,6 +618,25 @@ var migrations = async function () {
     await adicionarColuna("tarefas", "atraso_minutos", "INT NOT NULL DEFAULT 0");
     console.log(" Colunas 'prazo_hora'/'atraso_minutos' em tarefas garantidas!");
 
+    // ==================== TAREFAS: rascunhos (formulario a meio) ====================
+    // Tabela propria para nao misturar rascunhos com tarefas reais. Cada
+    // gestor so ve os seus; os dados completos do formulario ficam em JSON.
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `tarefa_rascunhos` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NOT NULL, " +
+      "`utilizador_id` CHAR(36) NOT NULL, " +
+      "`titulo` VARCHAR(200) NULL, " +
+      "`dados` JSON NOT NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `tarefa_rascunhos_org_utilizador_idx` (`organizacao_id`, `utilizador_id`), " +
+      "KEY `tarefa_rascunhos_updated_idx` (`updatedAt`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'tarefa_rascunhos' garantida!");
+
     // ==================== TAREFAS: indicadores de avaliacao por colaborador ====================
     // O gestor avalia com tres indicadores (0-20): desempenho, produtividade e
     // cumprimento do prazo. A nota final e a media dos tres.

@@ -1,6 +1,7 @@
 var { Op } = require("sequelize");
 var { CicloAvaliacao, AvaliacaoDesempenho, Colaborador, Utilizador, TarefaAlocacao } = require("../models");
 var { ORG_INEXISTENTE, incluirColaboradorDaOrg } = require("../helpers/organizacao");
+var { termoLike, camposColaboradorAlias } = require("../helpers/pesquisa");
 var notificacaoController = require("./notificacaoController");
 
 // ==================== CICLOS ====================
@@ -271,13 +272,18 @@ var listAvaliacoes = async function (req, res) {
     ];
 
     if (search) {
-      include[0].where = { nome: { [Op.like]: "%" + search + "%" } };
+      // Pesquisa pelo colaborador (nome/numero/NIF/...) ou pelo nome do ciclo.
+      where[Op.or] = camposColaboradorAlias(search, "colaborador").concat([
+        { "$ciclo.nome$": { [Op.like]: termoLike(search) } },
+      ]);
     }
 
     var { count, rows } = await AvaliacaoDesempenho.findAndCountAll({
       where: where,
       include: include,
       distinct: true,
+      // Necessario para pesquisar por "$colaborador.campo$"/"$ciclo.nome$".
+      subQuery: false,
       order: [["createdAt", "DESC"]],
       limit: limit,
       offset: offset,

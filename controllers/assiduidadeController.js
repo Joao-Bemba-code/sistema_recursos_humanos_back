@@ -1,6 +1,7 @@
 var { Op } = require("sequelize");
 var { RegistoPresenca, Colaborador } = require("../models");
 var { orgDaSessao, incluirColaboradorDaOrg, colaboradorNaOrg } = require("../helpers/organizacao");
+var { whereColaborador } = require("../helpers/pesquisa");
 var { sincronizarPresenca, removerMovimentosDoRegisto } = require("../helpers/bancoHoras");
 
 // Valores aceitos pela coluna ENUM no MySQL (sem acentos).
@@ -85,13 +86,7 @@ var list = async function (req, res) {
     var where = {};
     if (search) {
       var colabsEncontrados = await Colaborador.findAll({
-        where: {
-          organizacao_id: orgDaSessao(req) || "00000000-0000-0000-0000-000000000000",
-          [Op.or]: [
-            { nome_completo: { [Op.like]: "%" + search + "%" } },
-            { numero_colaborador: { [Op.like]: "%" + search + "%" } },
-          ],
-        },
+        where: whereColaborador(search, orgDaSessao(req) || "00000000-0000-0000-0000-000000000000"),
         attributes: ["id"],
       });
       var idsColabs = colabsEncontrados.map(function (c) { return c.id; });

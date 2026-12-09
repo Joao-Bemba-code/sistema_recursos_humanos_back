@@ -5,6 +5,7 @@ var { justificarDispensa } = require("../helpers/bancoHoras");
 var { avaliarElegibilidadeCredito } = require("../helpers/elegibilidadeCredito");
 var { guardarFicheiro, urlDoFicheiro, apagarFicheiroDeUrl, responderComFicheiro } = require("../helpers/ficheiros");
 var { obterIdsResponsaveis } = require("../helpers/responsaveisPedido");
+var { camposColaboradorAlias } = require("../helpers/pesquisa");
 
 var dadosDoPedido = function (pedido) {
   if (!pedido || !pedido.dados) return {};
@@ -49,9 +50,7 @@ var list = async function (req, res) {
       where[Op.or] = [
         { titulo: { [Op.like]: "%" + search + "%" } },
         { descricao: { [Op.like]: "%" + search + "%" } },
-        { "$colaborador.nome_completo$": { [Op.like]: "%" + search + "%" } },
-        { "$colaborador.numero_colaborador$": { [Op.like]: "%" + search + "%" } },
-      ];
+      ].concat(camposColaboradorAlias(search, "colaborador"));
     }
 
     var { count, rows } = await PedidoColaborador.findAndCountAll({

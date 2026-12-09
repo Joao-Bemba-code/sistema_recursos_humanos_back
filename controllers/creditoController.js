@@ -1,6 +1,7 @@
 var { Op } = require("sequelize");
 var { sequelize, Credito, CreditoMovimento, Colaborador } = require("../models");
 var { orgDaSessao, incluirColaboradorDaOrg, colaboradorNaOrg } = require("../helpers/organizacao");
+var { camposColaborador } = require("../helpers/pesquisa");
 
 var arredondar = function (v) { return Math.round(v * 100) / 100; };
 var toNum = function (v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; };
@@ -210,7 +211,8 @@ var listCreditos = async function (req, res) {
     var include = [incluirColaboradorDaOrg(orgDaSessao(req))];
 
     if (search) {
-      include[0].where.nome_completo = { [Op.like]: "%" + search + "%" };
+      // Nome, numero de colaborador, NIF, BI, e-mails, telefone...
+      include[0].where[Op.or] = camposColaborador(search);
     }
 
     var { count, rows } = await Credito.findAndCountAll({

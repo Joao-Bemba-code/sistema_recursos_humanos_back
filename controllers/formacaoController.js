@@ -3,6 +3,7 @@ var { sequelize } = require("../config");
 var { CursoFormacao, InscricaoFormacao, Colaborador, Utilizador, Ficheiro } = require("../models");
 var { ORG_INEXISTENTE, orgDaSessao, incluirColaboradorDaOrg, colaboradorNaOrg } = require("../helpers/organizacao");
 var { temPermissao } = require("../protect/rbac");
+var { termoLike, camposColaboradorAlias } = require("../helpers/pesquisa");
 var notificacaoController = require("./notificacaoController");
 var {
   ESTADOS_INSCRICAO,
@@ -351,11 +352,17 @@ var listInscricoes = async function (req, res) {
     if (req.query.sem_nota === "1") where.nota_avaliacao = null;
 
     var cursoInclude = incluirCursoDaOrg(orgDaSessao(req), true);
-    if (search) cursoInclude.where.nome = { [Op.like]: "%" + search + "%" };
+    if (search) {
+      // Nome do curso ou qualquer identificador do colaborador inscrito.
+      where[Op.or] = [{ "$curso.nome$": { [Op.like]: termoLike(search) } }]
+        .concat(camposColaboradorAlias(search, "colaborador"));
+    }
 
     var { count, rows } = await InscricaoFormacao.findAndCountAll({
       where: where,
       include: [cursoInclude, incluirColaborador(orgDaSessao(req)), incluirFicheiroCertificado()],
+      // Necessario para pesquisar por "$curso.*"/"$colaborador.*".
+      subQuery: false,
       order: [["data_inscricao", "DESC"]],
       limit: limit,
       offset: offset,

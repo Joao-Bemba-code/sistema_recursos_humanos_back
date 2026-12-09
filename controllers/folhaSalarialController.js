@@ -3,6 +3,7 @@ var { sequelize, Vencimento, Pagamento, Colaborador, RegistoPresenca, Credito, C
 var { calcularDescontosCreditos, registarDescontosCreditos } = require("./creditoController");
 var { calcularDesconto: calcularDescontoBancoHoras, marcarDescontado: marcarBancoHorasDescontado } = require("../helpers/bancoHoras");
 var { ORG_INEXISTENTE, incluirColaboradorDaOrg, colaboradorNaOrg } = require("../helpers/organizacao");
+var { camposColaborador } = require("../helpers/pesquisa");
 
 // ==================== IMPOSTOS ANGOLA (IRT 2026 / INSS) ====================
 
@@ -121,10 +122,8 @@ var listVencimentos = async function (req, res) {
     ];
 
     if (search) {
-      include[0].where[Op.or] = [
-        { nome_completo: { [Op.like]: "%" + search + "%" } },
-        { numero_colaborador: { [Op.like]: "%" + search + "%" } },
-      ];
+      // Nome, numero de colaborador, NIF, BI, e-mails, telefone...
+      include[0].where[Op.or] = camposColaborador(search);
     }
 
     var { count, rows } = await Vencimento.findAndCountAll({
@@ -511,10 +510,8 @@ var listPagamentos = async function (req, res) {
     ];
 
     if (search) {
-      include[0].where[Op.or] = [
-        { nome_completo: { [Op.like]: "%" + search + "%" } },
-        { numero_colaborador: { [Op.like]: "%" + search + "%" } },
-      ];
+      // Nome, numero de colaborador, NIF, BI, e-mails, telefone...
+      include[0].where[Op.or] = camposColaborador(search);
     }
 
     var { count, rows } = await Pagamento.findAndCountAll({
@@ -562,12 +559,12 @@ var createPagamento = async function (req, res) {
 
     if (!dados.salario_base || dados.subsidios === undefined || dados.subsidios === "") {
       var contrato = await sequelize.query(
-        "SELECT salario_base, subsidio_alimentacao FROM contratos WHERE colaborador_id = ? AND estado = 'Activo' ORDER BY createdAt DESC LIMIT 1",
+        "SELECT salario_base, subsidio_alimentacao, subsidio_transporte FROM contratos WHERE colaborador_id = ? AND estado = 'Activo' ORDER BY createdAt DESC LIMIT 1",
         { replacements: [dados.colaborador_id], type: sequelize.QueryTypes.SELECT }
       );
       if (!contrato || contrato.length === 0) {
         contrato = await sequelize.query(
-          "SELECT salario_base, subsidio_alimentacao FROM contratos WHERE colaborador_id = ? ORDER BY createdAt DESC LIMIT 1",
+          "SELECT salario_base, subsidio_alimentacao, subsidio_transporte FROM contratos WHERE colaborador_id = ? ORDER BY createdAt DESC LIMIT 1",
           { replacements: [dados.colaborador_id], type: sequelize.QueryTypes.SELECT }
         );
       }
@@ -829,7 +826,7 @@ var getSalarioContrato = async function (colaborador_id) {
 // ==================== GERAR PAGAMENTOS AUTOMATICOS ====================
 
 var gerarPagamentosAutomaticos = async function (req, res) {
-  var t = await sequelize.transaction();
+  var t = null;
   try {
     var { mes, ano } = req.body;
     if (!mes || !ano) {
@@ -867,6 +864,10 @@ var gerarPagamentosAutomaticos = async function (req, res) {
           : "Nenhum colaborador ativo encontrado",
       });
     }
+
+    // A transaccao so e aberta depois das validacoes: assim os "return 400"
+    // acima nao deixam uma conexao presa no pool (sem commit nem rollback).
+    t = await sequelize.transaction();
 
     var toNum = function (v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; };
 
@@ -984,7 +985,7 @@ var gerarPagamentosAutomaticos = async function (req, res) {
       },
     });
   } catch (e) {
-    await t.rollback();
+    if (t && !t.finished) await t.rollback();
     console.log("Erro ao gerar pagamentos automaticos:", e.message);
     return res.status(500).json({ error: "Erro interno do servidor" });
   }
