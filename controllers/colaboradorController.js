@@ -5,6 +5,7 @@ var { temPermissao } = require("../protect/rbac");
 var { ORG_INEXISTENTE } = require("../helpers/organizacao");
 var { colaboradoresDoDepartamento, colaboradoresDaUnidade, colaboradoresSemUnidade } = require("../helpers/vinculos");
 var { proximoNumeroColaborador } = require("../helpers/numeroColaborador");
+var { camposColaborador } = require("../helpers/pesquisa");
 
 // Unidades de negocio fixas da grafica (mesma lista do ENUM do modelo
 // Colaborador e de UNIDADES_NEGOCIO_VALIDAS na folha salarial)
@@ -42,14 +43,9 @@ var list = async function (req, res) {
     where.organizacao_id = req.organizacao_id || ORG_INEXISTENTE;
 
     if (search) {
-      condicoes.push({
-        [Op.or]: [
-          { nome_completo: { [Op.like]: "%" + search + "%" } },
-          { numero_colaborador: { [Op.like]: "%" + search + "%" } },
-          { nif: { [Op.like]: "%" + search + "%" } },
-          { email_pessoal: { [Op.like]: "%" + search + "%" } },
-        ],
-      });
+      // Qualquer identificador da pessoa: nome, numero de colaborador, NIF,
+      // BI, seguranca social, e-mails, telefone ou id biometrico.
+      condicoes.push({ [Op.or]: camposColaborador(search) });
     }
 
     if (estado) {

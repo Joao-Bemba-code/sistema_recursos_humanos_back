@@ -1,6 +1,7 @@
 var { Op } = require("sequelize");
 var { SolicitacaoFerias, Colaborador } = require("../models");
 var { orgDaSessao, incluirColaboradorDaOrg, colaboradorNaOrg } = require("../helpers/organizacao");
+var { whereColaborador } = require("../helpers/pesquisa");
 
 var list = async function (req, res) {
   try {
@@ -15,13 +16,7 @@ var list = async function (req, res) {
     var where = {};
     if (search) {
       var colabsEncontrados = await Colaborador.findAll({
-        where: {
-          organizacao_id: orgId || "00000000-0000-0000-0000-000000000000",
-          [Op.or]: [
-            { nome_completo: { [Op.like]: "%" + search + "%" } },
-            { numero_colaborador: { [Op.like]: "%" + search + "%" } },
-          ],
-        },
+        where: whereColaborador(search, orgId || "00000000-0000-0000-0000-000000000000"),
         attributes: ["id"],
       });
       var idsColabs = colabsEncontrados.map(function (c) { return c.id; });

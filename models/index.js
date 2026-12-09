@@ -29,7 +29,7 @@ var Notificacao = require("./Notificacao");
 var NotificacaoPush = require("./NotificacaoPush");
 var PedidoColaborador = require("./PedidoColaborador");
 var Ficheiro = require("./Ficheiro");
-var { Tarefa, TarefaEvento, TarefaAlocacao } = require("./Tarefa");
+var { Tarefa, TarefaEvento, TarefaAlocacao, TarefaRascunho } = require("./Tarefa");
 var { Conversa, ConversaParticipante, Mensagem } = require("./Chat");
 var { Chamada, ChamadaSinal } = require("./Chamada");
 var LogAuditoria = require("./LogAuditoria");
@@ -754,6 +754,7 @@ module.exports = {
   Tarefa,
   TarefaEvento,
   TarefaAlocacao,
+  TarefaRascunho,
   Conversa,
   ConversaParticipante,
   Mensagem,

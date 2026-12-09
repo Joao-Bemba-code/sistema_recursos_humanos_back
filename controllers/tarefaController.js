@@ -3,6 +3,7 @@ var {
   Tarefa,
   TarefaEvento,
   TarefaAlocacao,
+  TarefaRascunho,
   Colaborador,
   Utilizador,
   Perfil,
@@ -10,6 +11,7 @@ var {
 var notificacaoController = require("./notificacaoController");
 var { perfisUtilizador, fundirPermissoes } = require("../protect/rbac");
 var { colaboradoresDoDepartamento, colaboradoresDaUnidade } = require("../helpers/vinculos");
+var { normalizarDados, temConteudo } = require("../helpers/tarefaRascunho");
 
 var ESTADOS = ["Pendente", "Em_curso", "Atrasada", "Aguarda_Validacao", "Concluida", "Validada", "Cancelada"];
 var ESTADOS_ALOCACAO = ["Pendente", "Em_curso", "Reaberta", "Justificativa", "Atrasada", "Aguarda_Validacao", "Concluida", "Validada", "Cancelada"];
@@ -19,6 +21,13 @@ var ESTADOS_POR_VALIDAR = ["Aguarda_Validacao", "Concluida"];
 // Estados em que a janela ainda esta a contar para o colaborador
 var ESTADOS_EM_JANELA = ["Pendente", "Em_curso", "Reaberta"];
 var PRIORIDADES = ["Baixa", "Media", "Alta", "Urgente"];
+// Ordenacoes aceites pela listagem. "recentes" e a opcao por omissao para que
+// o painel mostre primeiro o que acabou de ser criado.
+var ORDENACOES_LISTA = {
+  recentes: [["createdAt", "DESC"]],
+  atualizadas: [["updatedAt", "DESC"]],
+  prazo: [["prazo", "ASC"], ["createdAt", "DESC"]],
+};
 var HORA_VALIDA = /^([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 var NOMES_GESTOR = [
   "administrador geral",
@@ -650,7 +659,7 @@ var list = async function (req, res) {
     var resultado = await Tarefa.findAndCountAll({
       where: where,
       include: incluicoesLista,
-      order: [["prazo", "ASC"], ["createdAt", "DESC"]],
+      order: ORDENACOES_LISTA[req.query.ordenar] || ORDENACOES_LISTA.recentes,
       limit: limit,
       offset: offset,
       distinct: true,
@@ -2050,12 +2059,118 @@ var remove = async function (req, res) {
   }
 };
 
+// ==================== RASCUNHOS (guardar tarefa incompleta) ====================
+// Um rascunho pertence ao gestor que o criou e a organizacao da sessao. Nao
+// entra na listagem nem nas estatisticas das tarefas: serve apenas para
+// retomar o formulario mais tarde, sem perder o que ja foi preenchido.
+
+var listRascunhos = async function (req, res) {
+  try {
+    if (!ehGestorTarefas(req.utilizador)) {
+      return res.status(403).json({ error: "Apenas gestores podem guardar rascunhos de tarefas" });
+    }
+
+    var rascunhos = await TarefaRascunho.findAll({
+      where: {
+        organizacao_id: req.utilizador.organizacao_id,
+        utilizador_id: req.utilizador.id,
+      },
+      order: [["updatedAt", "DESC"]],
+    });
+
+    return res.status(200).json({ dados: rascunhos });
+  } catch (e) {
+    console.log("Erro ao listar rascunhos de tarefas:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var createRascunho = async function (req, res) {
+  try {
+    if (!ehGestorTarefas(req.utilizador)) {
+      return res.status(403).json({ error: "Apenas gestores podem guardar rascunhos de tarefas" });
+    }
+
+    var dados = normalizarDados(req.body ? req.body.dados : null);
+    if (!temConteudo(dados)) {
+      return res.status(400).json({ error: "Preencha pelo menos o titulo, a descricao ou um colaborador" });
+    }
+
+    var rascunho = await TarefaRascunho.create({
+      organizacao_id: req.utilizador.organizacao_id,
+      utilizador_id: req.utilizador.id,
+      titulo: dados.titulo || null,
+      dados: dados,
+    });
+
+    return res.status(201).json({ mensagem: "Rascunho guardado", dados: rascunho });
+  } catch (e) {
+    console.log("Erro ao guardar rascunho de tarefa:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var updateRascunho = async function (req, res) {
+  try {
+    if (!ehGestorTarefas(req.utilizador)) {
+      return res.status(403).json({ error: "Apenas gestores podem guardar rascunhos de tarefas" });
+    }
+
+    var rascunho = await TarefaRascunho.findOne({
+      where: {
+        id: req.params.id,
+        organizacao_id: req.utilizador.organizacao_id,
+        utilizador_id: req.utilizador.id,
+      },
+    });
+    if (!rascunho) return res.status(404).json({ error: "Rascunho nao encontrado" });
+
+    var dados = normalizarDados(req.body ? req.body.dados : null);
+    if (!temConteudo(dados)) {
+      return res.status(400).json({ error: "Preencha pelo menos o titulo, a descricao ou um colaborador" });
+    }
+
+    await rascunho.update({ titulo: dados.titulo || null, dados: dados });
+    return res.status(200).json({ mensagem: "Rascunho actualizado", dados: rascunho });
+  } catch (e) {
+    console.log("Erro ao actualizar rascunho de tarefa:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var removeRascunho = async function (req, res) {
+  try {
+    if (!ehGestorTarefas(req.utilizador)) {
+      return res.status(403).json({ error: "Apenas gestores podem eliminar rascunhos de tarefas" });
+    }
+
+    var rascunho = await TarefaRascunho.findOne({
+      where: {
+        id: req.params.id,
+        organizacao_id: req.utilizador.organizacao_id,
+        utilizador_id: req.utilizador.id,
+      },
+    });
+    if (!rascunho) return res.status(404).json({ error: "Rascunho nao encontrado" });
+
+    await rascunho.destroy();
+    return res.status(200).json({ mensagem: "Rascunho eliminado" });
+  } catch (e) {
+    console.log("Erro ao eliminar rascunho de tarefa:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
 module.exports = {
   list,
   estatisticas,
   getById,
   create,
   update,
+  listRascunhos,
+  createRascunho,
+  updateRascunho,
+  removeRascunho,
   adicionarAlocacoes,
   editarAlocacao,
   removerAlocacao,

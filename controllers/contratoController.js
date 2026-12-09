@@ -1,6 +1,7 @@
 var { Contrato, Colaborador } = require("../models");
 var { Op } = require("sequelize");
 var { orgDaSessao, incluirColaboradorDaOrg, colaboradorNaOrg } = require("../helpers/organizacao");
+var { termoLike, camposColaboradorAlias } = require("../helpers/pesquisa");
 
 // Dados da ficha do colaborador que saem nos outorgantes do contrato.
 var ATRIBUTOS_COLABORADOR = [
@@ -22,10 +23,12 @@ exports.listar = async (req, res, next) => {
 
     const where = {};
     if (search) {
+      // Numero/funcao do contrato ou qualquer identificador do colaborador
+      // (nome, numero de colaborador, NIF, BI...).
       where[Op.or] = [
-        { numero: { [Op.like]: `%${search}%` } },
-        { funcao: { [Op.like]: `%${search}%` } },
-      ];
+        { numero: { [Op.like]: termoLike(search) } },
+        { funcao: { [Op.like]: termoLike(search) } },
+      ].concat(camposColaboradorAlias(search, "colaborador"));
     }
     if (tipo) where.tipo = tipo;
     if (estado) where.estado = estado;
@@ -33,6 +36,8 @@ exports.listar = async (req, res, next) => {
     const { count, rows } = await Contrato.findAndCountAll({
       where,
       include: [incluirColaboradorDaOrg(orgId, ATRIBUTOS_COLABORADOR)],
+      // Necessario para pesquisar por "$colaborador.campo$" com limit/offset.
+      subQuery: false,
       order: [["data_inicio", "DESC"]],
       limit: parseInt(limit),
       offset,

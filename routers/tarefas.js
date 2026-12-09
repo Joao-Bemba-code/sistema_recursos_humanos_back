@@ -15,6 +15,14 @@ var gestao = function () {
 // restringe cada colaborador as proprias atribuicoes (titularidade).
 router.get("/", tarefaController.list);
 router.get("/estatisticas", tarefaController.estatisticas);
+
+// Rascunhos de tarefas (guardar a meio e continuar mais tarde).
+// Tem de vir antes de "/:id" para "rascunhos" nao ser lido como um id.
+router.get("/rascunhos", gestao(), tarefaController.listRascunhos);
+router.post("/rascunhos", gestao(), tarefaController.createRascunho);
+router.put("/rascunhos/:id", gestao(), tarefaController.updateRascunho);
+router.delete("/rascunhos/:id", gestao(), tarefaController.removeRascunho);
+
 router.get("/:id", tarefaController.getById);
 
 // Gestao (criar/editar/avaliar/reabrir/cancelar/eliminar) - a qualquer momento
