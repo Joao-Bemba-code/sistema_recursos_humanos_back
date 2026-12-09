@@ -6,6 +6,7 @@ var { ORG_INEXISTENTE } = require("../helpers/organizacao");
 var { colaboradoresDoDepartamento, colaboradoresDaUnidade, colaboradoresSemUnidade } = require("../helpers/vinculos");
 var { proximoNumeroColaborador } = require("../helpers/numeroColaborador");
 var { camposColaborador } = require("../helpers/pesquisa");
+var { normalizarIban, validarIban } = require("../helpers/iban");
 
 // Unidades de negocio fixas da grafica (mesma lista do ENUM do modelo
 // Colaborador e de UNIDADES_NEGOCIO_VALIDAS na folha salarial)
@@ -177,6 +178,17 @@ var create = async function (req, res) {
       }
     }
 
+    // IBAN: guarda sem espacos nem pontos e confere o tamanho. Antes o valor
+    // com separadores excedia a coluna e o ultimo digito perdia-se.
+    if (dados.iban !== undefined && dados.iban !== null) {
+      var ibanCriacao = normalizarIban(dados.iban);
+      var erroIbanCriacao = validarIban(ibanCriacao);
+      if (erroIbanCriacao) {
+        return res.status(400).json({ error: erroIbanCriacao });
+      }
+      dados.iban = ibanCriacao || null;
+    }
+
     if (unidadeInvalida(dados.unidade_negocio)) {
       return res.status(400).json({ error: "Unidade de negócio inválida. Valores permitidos: " + UNIDADES_NEGOCIO.join(", ") });
     }
@@ -282,6 +294,16 @@ var update = async function (req, res) {
       if (valor === "" && camposOpcionais.indexOf(keys[i]) !== -1) { dadosActualizar[keys[i]] = null; continue; }
       if (valor === undefined) continue;
       dadosActualizar[keys[i]] = valor;
+    }
+
+    // IBAN: guarda sem espacos nem pontos e confere o tamanho.
+    if (dadosActualizar.iban !== undefined) {
+      var ibanActualizacao = normalizarIban(dadosActualizar.iban);
+      var erroIbanActualizacao = validarIban(ibanActualizacao);
+      if (erroIbanActualizacao) {
+        return res.status(400).json({ error: erroIbanActualizacao });
+      }
+      dadosActualizar.iban = ibanActualizacao || null;
     }
 
     // Concluir um rascunho: exige a data de admissao. Guardar como rascunho
