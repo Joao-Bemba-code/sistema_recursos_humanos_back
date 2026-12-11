@@ -466,9 +466,12 @@ var migrations = async function () {
       var linhasTipo = Array.isArray(tiposPedidos[0]) ? tiposPedidos[0] : tiposPedidos;
       if (linhasTipo.length > 0) {
         var tipoAtual = linhasTipo[0].Type || "";
-        if (tipoAtual.indexOf("dispensa") === -1 || tipoAtual.indexOf("licenca") === -1) {
-          await sequelize.query("ALTER TABLE `pedidos_colaborador` MODIFY COLUMN `tipo` ENUM('ferias','adiantamento','justificacao','aumento','dispensa','licenca','outro') NOT NULL");
-          console.log(" Enum 'tipo' de pedidos_colaborador expandido (dispensa, licenca)!");
+        var faltamTipos = ["dispensa", "licenca", "credito", "carta"].filter(function (t) {
+          return tipoAtual.indexOf(t) === -1;
+        });
+        if (faltamTipos.length > 0) {
+          await sequelize.query("ALTER TABLE `pedidos_colaborador` MODIFY COLUMN `tipo` ENUM('ferias','adiantamento','justificacao','aumento','dispensa','licenca','credito','carta','outro') NOT NULL");
+          console.log(" Enum 'tipo' de pedidos_colaborador expandido (" + faltamTipos.join(", ") + ")!");
         }
       }
     } catch (e) {
@@ -1350,14 +1353,14 @@ var migrations = async function () {
       console.log(" Aviso: nao foi possivel conceder permissao de download:", ePermDownload.message);
     }
 
-    // ==================== PEDIDOS: tipo CREDITO ====================
-    // Apenas acrescenta um valor ao ENUM existente; nao recria tabelas.
+    // ==================== PEDIDOS: tipo CREDITO e CARTA ====================
+    // Apenas acrescenta valores ao ENUM existente; nao recria tabelas.
     try {
       await sequelize.query(
         "ALTER TABLE `pedidos_colaborador` MODIFY COLUMN `tipo` " +
-        "ENUM('ferias','adiantamento','justificacao','aumento','dispensa','licenca','credito','outro') NOT NULL"
+        "ENUM('ferias','adiantamento','justificacao','aumento','dispensa','licenca','credito','carta','outro') NOT NULL"
       );
-      console.log(" Coluna 'tipo' de pedidos_colaborador actualizada com 'credito'!");
+      console.log(" Coluna 'tipo' de pedidos_colaborador actualizada com 'credito' e 'carta'!");
     } catch (eCredito) {
       console.log(" Aviso: nao foi possivel actualizar ENUM de pedidos:", eCredito.message);
     }

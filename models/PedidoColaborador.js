@@ -16,7 +16,7 @@ var PedidoColaborador = sequelize.define("PedidoColaborador", {
     allowNull: false,
   },
   tipo: {
-    type: DataTypes.ENUM("ferias", "adiantamento", "justificacao", "aumento", "dispensa", "licenca", "credito", "outro"),
+    type: DataTypes.ENUM("ferias", "adiantamento", "justificacao", "aumento", "dispensa", "licenca", "credito", "carta", "outro"),
     allowNull: false,
   },
   titulo: {
