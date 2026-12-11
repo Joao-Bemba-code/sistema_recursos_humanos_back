@@ -210,7 +210,7 @@ var create = async function (req, res) {
     });
 
     try {
-      var tipoLabels = { ferias: "Férias", adiantamento: "Adiantamento", justificacao: "Justificação", aumento: "Aumento", dispensa: "Dispensa", licenca: "Licença", credito: "Crédito", outro: "Outro" };
+      var tipoLabels = { ferias: "Férias", adiantamento: "Adiantamento", justificacao: "Justificação", aumento: "Aumento", dispensa: "Dispensa", licenca: "Licença", credito: "Crédito", carta: "Carta/Declaração", outro: "Outro" };
       var tipoNome = tipoLabels[pedido.tipo] || pedido.tipo;
       var notificados = {};
 

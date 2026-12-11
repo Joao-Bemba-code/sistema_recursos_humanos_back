@@ -100,19 +100,48 @@ var list = async function (req, res) {
       attributes: ["id", "numero_colaborador", "nome_completo", "email_institucional", "email_pessoal", "telefone"],
       order: [["nome_completo", "ASC"]],
     });
+    // Se o colaborador já tiver uma conta com o mesmo email nesta organização
+    // (ex.: um admin que também é colaborador), mostramos essa conta para ser
+    // ligada em vez de tentar criar uma duplicada.
+    var emailsColaboradores = [];
     semConta.forEach(function (c) {
+      var e = String(c.email_institucional || c.email_pessoal || "").trim().toLowerCase();
+      if (e && emailsColaboradores.indexOf(e) === -1) emailsColaboradores.push(e);
+    });
+    var contasPorEmail = {};
+    if (emailsColaboradores.length > 0) {
+      var contasExistentes = await Utilizador.findAll({
+        where: { email: { [Op.in]: emailsColaboradores } },
+        attributes: ["id", "nome_completo", "email", "username", "organizacao_id", "activo"],
+      });
+      contasExistentes.forEach(function (u) {
+        if (String(u.organizacao_id) === String(req.organizacao_id)) {
+          contasPorEmail[String(u.email || "").trim().toLowerCase()] = u;
+        }
+      });
+    }
+
+    semConta.forEach(function (c) {
+      var email = c.email_institucional || c.email_pessoal || "";
+      var conta = contasPorEmail[String(email).trim().toLowerCase()] || null;
       lista.push({
         id: "colab_" + c.id,
         colaborador_id: c.id,
         numero_colaborador: c.numero_colaborador,
         nome_completo: c.nome_completo || "",
-        email: c.email_institucional || c.email_pessoal || "",
-        username: null,
+        email: email,
+        username: conta ? conta.username : null,
         telefone: c.telefone || null,
         activo: null,
         perfil: null,
         perfil_id: null,
         sem_conta: true,
+        conta_existente: conta ? {
+          id: conta.id,
+          nome_completo: conta.nome_completo,
+          username: conta.username,
+          activo: conta.activo,
+        } : null,
       });
     });
 
@@ -203,7 +232,52 @@ var create = async function (req, res) {
 
     var existente = await Utilizador.findOne({ where: { email: email.toLowerCase() } });
     if (existente) {
-      return res.status(409).json({ error: "Email já está em uso" });
+      var superAdmin = !!(req.utilizador && req.utilizador.super_admin);
+      var mesmaOrganizacao = superAdmin ||
+        (!!existente.organizacao_id && String(existente.organizacao_id) === String(req.organizacao_id));
+
+      // Um administrador/gestor também pode ser colaborador. Quando o email
+      // já tem conta nesta organização e o formulário indica o colaborador,
+      // ligamos a conta existente em vez de falhar com "Email já está em uso".
+      if (colaborador_id && mesmaOrganizacao) {
+        var whereOrg = superAdmin ? {} : { organizacao_id: req.organizacao_id || ORG_INEXISTENTE };
+        var whereColab = Object.assign({ id: colaborador_id }, whereOrg);
+
+        var colaborador = await Colaborador.findOne({ where: whereColab });
+        if (!colaborador) {
+          return res.status(404).json({ error: "Colaborador não encontrado" });
+        }
+
+        // O colaborador fica ligado a esta conta; a conta deixa de estar
+        // ligada a outro colaborador, se estava.
+        await Colaborador.update(
+          { utilizador_id: null },
+          { where: Object.assign({ utilizador_id: existente.id }, whereOrg) }
+        );
+        await Colaborador.update({ utilizador_id: null }, { where: whereColab });
+        await Colaborador.update({ utilizador_id: existente.id }, { where: whereColab });
+
+        // Se a conta estava inactiva, a criação de acesso volta a activá-la.
+        if (existente.activo === false && activo !== false) {
+          await existente.update({ activo: true });
+        }
+
+        var contaLigada = await Utilizador.findByPk(existente.id, {
+          include: [{ model: Perfil, as: "perfil" }],
+          attributes: { exclude: ["password", "token_reset", "token_reset_expira"] },
+        });
+
+        return res.status(200).json({
+          mensagem: "Este email já tinha conta. A conta existente foi ligada ao colaborador.",
+          dados: contaLigada,
+        });
+      }
+
+      return res.status(409).json({
+        error: mesmaOrganizacao
+          ? "Email já está em uso. Edite a conta existente para a associar a este colaborador."
+          : "Email já está em uso",
+      });
     }
 
     existente = await Utilizador.findOne({ where: { username: username.toLowerCase() } });

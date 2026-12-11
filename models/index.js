@@ -658,9 +658,9 @@ var syncDatabase = async () => {
       var colunasTipo = Array.isArray(resultado10[0]) ? resultado10[0] : resultado10;
       if (colunasTipo.length > 0) {
         var tipoAtual = colunasTipo[0].Type || "";
-        if (tipoAtual.indexOf("dispensa") === -1 || tipoAtual.indexOf("licenca") === -1) {
-          await sequelize.query("ALTER TABLE `pedidos_colaborador` MODIFY COLUMN `tipo` ENUM('ferias','adiantamento','justificacao','aumento','dispensa','licenca','outro') NOT NULL");
-          console.log(" Coluna 'tipo' de pedidos_colaborador expandida (dispensa, licenca)!");
+        if (tipoAtual.indexOf("carta") === -1) {
+          await sequelize.query("ALTER TABLE `pedidos_colaborador` MODIFY COLUMN `tipo` ENUM('ferias','adiantamento','justificacao','aumento','dispensa','licenca','credito','carta','outro') NOT NULL");
+          console.log(" Coluna 'tipo' de pedidos_colaborador expandida (carta)!");
         }
       }
     } catch (alterErr10) {
