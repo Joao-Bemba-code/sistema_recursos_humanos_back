@@ -49,6 +49,18 @@ var ColaboradorDocumento = sequelize.define("ColaboradorDocumento", {
     type: DataTypes.INTEGER,
     allowNull: true,
   },
+  data_emissao: {
+    type: DataTypes.DATEONLY,
+    allowNull: true,
+  },
+  data_validade: {
+    type: DataTypes.DATEONLY,
+    allowNull: true,
+  },
+  numero_referencia: {
+    type: DataTypes.STRING(120),
+    allowNull: true,
+  },
   // Em falta | Por conferir | Validado | A corrigir
   estado: {
     type: DataTypes.STRING(30),
@@ -89,6 +101,7 @@ var ColaboradorDocumento = sequelize.define("ColaboradorDocumento", {
     { fields: ["colaborador_id"] },
     { fields: ["organizacao_id"] },
     { fields: ["estado"] },
+    { fields: ["data_validade"] },
   ],
 });
 
