@@ -1009,6 +1009,14 @@ var migrations = async function () {
     );
     console.log(" Tabela 'colaborador_documento_eventos' garantida!");
 
+    // Metadados de gestao documental: validade/referencia para alertas e controlo.
+    await adicionarColuna("colaborador_documentos", "data_emissao", "DATE NULL");
+    await adicionarColuna("colaborador_documentos", "data_validade", "DATE NULL");
+    await adicionarColuna("colaborador_documentos", "numero_referencia", "VARCHAR(120) NULL");
+    try {
+      await sequelize.query("ALTER TABLE `colaborador_documentos` ADD INDEX `colab_docs_validade_idx` (`data_validade`)");
+    } catch (eIdxValidade) { /* indice ja existe */ }
+
     // Rascunho do registo: permite Guardar rascunho sem data de admissao.
     await adicionarColuna("colaboradores", "rascunho", "BOOLEAN NOT NULL DEFAULT false");
     // A data de admissao passa a ser opcional enquanto o registo e rascunho.

@@ -52,6 +52,7 @@ var tarefaRoutes = require("./routers/tarefas");
 var chatRoutes = require("./routers/chat");
 var atividadeRoutes = require("./routers/atividade");
 var mapaAssiduidadeRoutes = require("./routers/mapaAssiduidade");
+var documentoRoutes = require("./routers/documentos");
 
 // CORREÇÃO: Importação protegida do módulo seed para evitar o crash MODULE_NOT_FOUND
 var seed = null;
@@ -180,6 +181,7 @@ app.use("/api/tarefas", authenticate, tarefaRoutes);
 app.use("/api/chat", authenticate, chatRoutes);
 app.use("/api/chat/chamadas", authenticate, require("./routers/chamadas"));
 app.use("/api/atividades", authenticate, atividadeRoutes);
+app.use("/api/documentos", authenticate, documentoRoutes);
 app.use("/api/mapa-assiduidade", authenticate, mapaAssiduidadeRoutes);
 
 // Health check

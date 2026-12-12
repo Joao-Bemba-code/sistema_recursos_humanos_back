@@ -4,17 +4,58 @@ var { lerBufferDeUrl, nomeDeReferencia, responderComFicheiro } = require("../hel
 var { fundirPermissoes, perfisUtilizador, temPermissao } = require("../protect/rbac");
 var { registarAtividade } = require("../helpers/atividade");
 
-// Categorias fixas do separador Documentos. "outro" aceita varios registos.
-var CATEGORIAS_FIXAS = ["fotografia", "curriculo", "bi", "certificado", "contrato"];
-var CATEGORIAS = CATEGORIAS_FIXAS.concat(["outro"]);
+// Categorias do modulo de Gestao Documental (agrupadas por pastas).
+// Mantem compatibilidade com categorias antigas (fotografia/curriculo/bi/certificado/contrato/outro).
+var GRUPOS_DOCUMENTAIS = [
+  { chave: "identificacao_admissao", label: "Identifica??o e Admiss?o", categorias: ["fotografia", "bi", "nif", "numero_inss", "certificado_habilitacoes", "registo_criminal", "curriculo", "passaporte", "visto_trabalho", "carta_conducao", "exame_medico"] },
+  { chave: "contratual", label: "Contratual", categorias: ["contrato", "adenda_contrato", "termo_confidencialidade", "descricao_funcoes"] },
+  { chave: "assiduidade_ferias", label: "Assiduidade e F?rias", categorias: ["mapa_ferias", "pedido_dispensa", "justificacao_falta", "atestado_medico"] },
+  { chave: "salarial_fiscal", label: "Processamento Salarial e Fiscal", categorias: ["recibo_vencimento", "comprovativo_irt", "mapa_inss"] },
+  { chave: "avaliacao_formacao", label: "Avalia??o e Forma??o", categorias: ["avaliacao_desempenho", "certificado_formacao", "registo_disciplinar"] },
+  { chave: "desvinculacao", label: "Desvincula??o", categorias: ["carta_demissao", "termo_quitacao", "certificado_trabalho", "declaracao_inss"] },
+];
+
 var CATEGORIA_LABEL = {
   fotografia: "Fotografia",
-  curriculo: "Currículo (CV)",
-  bi: "Bilhete de Identidade ou equivalente",
-  certificado: "Certificado de habilitações ou formação",
-  contrato: "Contrato de trabalho assinado",
+  bi: "Bilhete de Identidade (BI)",
+  nif: "NIF",
+  numero_inss: "N?mero do INSS",
+  certificado_habilitacoes: "Certificado de Habilita??es",
+  registo_criminal: "Registo Criminal",
+  curriculo: "Curr?culo (CV)",
+  passaporte: "Passaporte",
+  visto_trabalho: "Visto de Trabalho",
+  carta_conducao: "Carta de Condu??o",
+  exame_medico: "Exame M?dico Peri?dico",
+  contrato: "Contrato de Trabalho Assinado",
+  adenda_contrato: "Adenda Contratual",
+  termo_confidencialidade: "Termo de Confidencialidade",
+  descricao_funcoes: "Descri??o de Fun??es",
+  mapa_ferias: "Mapa de F?rias",
+  pedido_dispensa: "Pedido de Dispensa",
+  justificacao_falta: "Justifica??o de Falta",
+  atestado_medico: "Atestado M?dico",
+  recibo_vencimento: "Recibo de Vencimento",
+  comprovativo_irt: "Comprovativo de Entrega do IRT",
+  mapa_inss: "Mapa de Pagamento do INSS",
+  avaliacao_desempenho: "Avalia??o de Desempenho",
+  certificado_formacao: "Certificado de Forma??o",
+  registo_disciplinar: "Registo Disciplinar",
+  carta_demissao: "Carta de Demiss?o / Aviso Pr?vio",
+  termo_quitacao: "Termo de Quita??o",
+  certificado_trabalho: "Certificado de Trabalho",
+  declaracao_inss: "Declara??o para o INSS",
+  // compatibilidade com registos antigos
+  certificado: "Certificado de Habilita??es ou Forma??o",
   outro: "Outro documento",
 };
+
+var CATEGORIAS_FIXAS = [];
+GRUPOS_DOCUMENTAIS.forEach(function (g) {
+  g.categorias.forEach(function (c) { if (CATEGORIAS_FIXAS.indexOf(c) === -1) CATEGORIAS_FIXAS.push(c); });
+});
+if (CATEGORIAS_FIXAS.indexOf("certificado") === -1) CATEGORIAS_FIXAS.push("certificado"); // legado
+var CATEGORIAS = CATEGORIAS_FIXAS.concat(["outro"]);
 var ESTADOS = ["Em falta", "Por conferir", "Validado", "A corrigir"];
 
 var MIME_POR_EXTENSAO = {
@@ -148,6 +189,16 @@ var sincronizarLegado = async function (colaborador, categoria, url) {
 
 // Converte o item recebido do formulario. So inclui as chaves que vieram no
 // pedido, para uma actualizacao de estado nao apagar tipo/descricao.
+var dataValida = function (valor) {
+  var s = texto(valor, 20);
+  if (!s) return null;
+  // aceita YYYY-MM-DD (input date) e ISO completo
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  var d = new Date(s);
+  if (isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+};
+
 var normalizarItem = function (item) {
   item = item || {};
   var out = { categoria: texto(item.categoria, 30) || "" };
@@ -158,6 +209,9 @@ var normalizarItem = function (item) {
   if (item.ficheiro_nome !== undefined) out.ficheiro_nome = texto(item.ficheiro_nome, 255);
   if (item.ficheiro_tipo !== undefined) out.ficheiro_tipo = texto(item.ficheiro_tipo, 150);
   if (item.ficheiro_tamanho !== undefined) out.ficheiro_tamanho = parseInt(item.ficheiro_tamanho, 10) || null;
+  if (item.data_emissao !== undefined) out.data_emissao = dataValida(item.data_emissao);
+  if (item.data_validade !== undefined) out.data_validade = dataValida(item.data_validade);
+  if (item.numero_referencia !== undefined) out.numero_referencia = texto(item.numero_referencia, 120);
   if (item.estado !== undefined) out.estado = texto(item.estado, 30);
   if (item.permite_download !== undefined) out.permite_download = booleano(item.permite_download);
   if (item.motivo_correcao !== undefined || item.motivo !== undefined) {
@@ -194,6 +248,9 @@ var criarDocumento = async function (colaborador, item, utilizador, req) {
     ficheiro_nome: item.ficheiro_nome,
     ficheiro_tipo: item.ficheiro_tipo,
     ficheiro_tamanho: item.ficheiro_tamanho,
+    data_emissao: item.data_emissao || null,
+    data_validade: item.data_validade || null,
+    numero_referencia: item.numero_referencia || null,
     estado: estado,
     motivo_correcao: estado === "A corrigir" ? item.motivo_correcao : null,
     carregado_por: utilizador ? utilizador.id : null,
@@ -222,6 +279,9 @@ var actualizarDocumento = async function (colaborador, doc, item, utilizador, re
 
   if (item.tipo_documento !== undefined && doc.categoria === "outro") dados.tipo_documento = item.tipo_documento;
   if (item.descricao !== undefined && doc.categoria === "outro") dados.descricao = item.descricao;
+  if (item.data_emissao !== undefined) dados.data_emissao = item.data_emissao;
+  if (item.data_validade !== undefined) dados.data_validade = item.data_validade;
+  if (item.numero_referencia !== undefined) dados.numero_referencia = item.numero_referencia;
   var downloadAnterior = doc.permite_download !== false;
   if (item.permite_download !== undefined) dados.permite_download = item.permite_download;
 
@@ -321,10 +381,15 @@ var aplicarDocumentos = async function (colaborador, lista, utilizador, req) {
       var existente = await ColaboradorDocumento.findOne({
         where: { id: item.id, colaborador_id: colaborador.id },
       });
-      if (!existente) throw erro(404, "Documento não encontrado");
-      await actualizarDocumento(colaborador, existente, item, utilizador, req);
-      aplicados++;
-      continue;
+      if (existente) {
+        await actualizarDocumento(colaborador, existente, item, utilizador, req);
+        aplicados++;
+        continue;
+      }
+      // ID enviado pelo frontend mas não encontrado (registo apagado/stale).
+      // Se não houver ficheiro, ignora; se houver, faz upsert por categoria abaixo.
+      if (!item.ficheiro_url) continue;
+      delete item.id;
     }
 
     if (!item.ficheiro_url) continue;
@@ -362,6 +427,20 @@ var nomesUtilizadores = async function (ids) {
     mapa[u.id] = u.nome_completo || u.username || u.email || "Utilizador";
   });
   return mapa;
+};
+
+var calcularEstadoValidade = function (dataValidade) {
+  if (!dataValidade) return { estado_validade: "sem_data", dias_para_expirar: null };
+  var hoje = new Date();
+  var base = new Date(Date.UTC(hoje.getFullYear(), hoje.getMonth(), hoje.getDate()));
+  var partes = String(dataValidade).slice(0, 10).split("-");
+  if (partes.length !== 3) return { estado_validade: "sem_data", dias_para_expirar: null };
+  var alvo = new Date(Date.UTC(parseInt(partes[0], 10), parseInt(partes[1], 10) - 1, parseInt(partes[2], 10)));
+  if (isNaN(alvo.getTime())) return { estado_validade: "sem_data", dias_para_expirar: null };
+  var dias = Math.round((alvo - base) / 86400000);
+  if (dias < 0) return { estado_validade: "expirado", dias_para_expirar: dias };
+  if (dias <= 30) return { estado_validade: "a_expirar", dias_para_expirar: dias };
+  return { estado_validade: "valido", dias_para_expirar: dias };
 };
 
 var listarDocumentos = async function (colaboradorId, organizacaoId) {
@@ -410,6 +489,9 @@ var listarDocumentos = async function (colaboradorId, organizacaoId) {
     o.carregado_por_nome = d.carregado_por ? (nomes[d.carregado_por] || "Utilizador") : null;
     o.validado_por_nome = d.validado_por ? (nomes[d.validado_por] || "Utilizador") : null;
     o.categoria_label = CATEGORIA_LABEL[d.categoria] || d.categoria;
+    var validade = calcularEstadoValidade(o.data_validade);
+    o.estado_validade = validade.estado_validade;
+    o.dias_para_expirar = validade.dias_para_expirar;
     o.eventos = eventosPorDoc[String(d.id)] || [];
     return o;
   });
@@ -451,7 +533,14 @@ var list = async function (req, res) {
     var docs = await listarDocumentos(req.params.id, req.organizacao_id);
     return res.status(200).json({
       dados: docs,
-      categorias: CATEGORIAS.map(function (c) { return { chave: c, label: CATEGORIA_LABEL[c] }; }),
+      categorias: CATEGORIAS.map(function (c) { return { chave: c, label: CATEGORIA_LABEL[c] || c }; }),
+      grupos: GRUPOS_DOCUMENTAIS.map(function (g) {
+        return {
+          chave: g.chave,
+          label: g.label,
+          categorias: g.categorias.map(function (c) { return { chave: c, label: CATEGORIA_LABEL[c] || c }; }),
+        };
+      }),
       estados: ESTADOS,
     });
   } catch (e) {
@@ -603,10 +692,131 @@ var download = async function (req, res) {
   }
 };
 
+// Resumo geral de gestao documental (expirados / a expirar / em falta por conferir)
+// Escalavel: pagina colaboradores e calcula contagens por pagina + totais/alertas globais.
+var resumo = async function (req, res) {
+  try {
+    var { Op } = require("sequelize");
+    var pagina = Math.max(parseInt(req.query.page || "1", 10) || 1, 1);
+    var limite = Math.min(Math.max(parseInt(req.query.limit || "20", 10) || 20, 1), 100);
+    var offset = (pagina - 1) * limite;
+    var search = String(req.query.search || "").trim();
+    var filtro = String(req.query.filtro || "todos").trim(); // todos|expirado|a_expirar|pendentes
+
+    var whereColab = {};
+    if (req.organizacao_id) whereColab.organizacao_id = req.organizacao_id;
+    if (search) {
+      whereColab[Op.or] = [
+        { nome_completo: { [Op.like]: "%" + search + "%" } },
+        { numero_colaborador: { [Op.like]: "%" + search + "%" } },
+      ];
+    }
+
+    var whereDocBase = {};
+    if (req.organizacao_id) whereDocBase.organizacao_id = req.organizacao_id;
+
+    // Totais globais leves (count/queries indexadas), sem carregar tudo em memoria
+    var totalColaboradores = await Colaborador.count({ where: req.organizacao_id ? { organizacao_id: req.organizacao_id } : {} });
+    var totalDocumentos = await ColaboradorDocumento.count({ where: whereDocBase });
+    var porConferir = await ColaboradorDocumento.count({ where: Object.assign({ estado: "Por conferir" }, whereDocBase) });
+    var aCorrigir = await ColaboradorDocumento.count({ where: Object.assign({ estado: "A corrigir" }, whereDocBase) });
+
+    // Alertas globais: apenas documentos com data_validade (conjunto muito menor que todos os docs)
+    var docsComValidade = await ColaboradorDocumento.findAll({
+      where: Object.assign({ data_validade: { [Op.ne]: null } }, whereDocBase),
+      attributes: ["id", "colaborador_id", "categoria", "tipo_documento", "data_validade"],
+      include: [{ model: Colaborador, as: "colaborador", attributes: ["id", "nome_completo", "numero_colaborador"] }],
+      order: [["data_validade", "ASC"]],
+      limit: 500,
+    });
+
+    var alertas = [];
+    var expiradosTotal = 0;
+    var aExpirarTotal = 0;
+    docsComValidade.forEach(function (d) {
+      var o = d.toJSON();
+      var v = calcularEstadoValidade(o.data_validade);
+      if (v.estado_validade === "expirado") {
+        expiradosTotal++;
+        alertas.push({ tipo: "expirado", colaborador_id: o.colaborador_id, colaborador_nome: (o.colaborador && o.colaborador.nome_completo) || "", documento: CATEGORIA_LABEL[o.categoria] || o.tipo_documento || o.categoria, data_validade: o.data_validade, dias: v.dias_para_expirar });
+      } else if (v.estado_validade === "a_expirar") {
+        aExpirarTotal++;
+        alertas.push({ tipo: "a_expirar", colaborador_id: o.colaborador_id, colaborador_nome: (o.colaborador && o.colaborador.nome_completo) || "", documento: CATEGORIA_LABEL[o.categoria] || o.tipo_documento || o.categoria, data_validade: o.data_validade, dias: v.dias_para_expirar });
+      }
+    });
+    alertas.sort(function (a, b) { return (a.dias || 0) - (b.dias || 0); });
+
+    // Lista paginada de colaboradores
+    var resultado = await Colaborador.findAndCountAll({
+      where: whereColab,
+      attributes: ["id", "nome_completo", "numero_colaborador", "estado"],
+      order: [["nome_completo", "ASC"]],
+      limit: limite,
+      offset: offset,
+      distinct: true,
+    });
+    var colaboradores = resultado.rows || [];
+    var ids = colaboradores.map(function (c) { return c.id; });
+
+    var docsPagina = ids.length === 0 ? [] : await ColaboradorDocumento.findAll({
+      where: Object.assign({ colaborador_id: { [Op.in]: ids } }, whereDocBase),
+      attributes: ["id", "colaborador_id", "estado", "data_validade", "ficheiro_url", "categoria", "tipo_documento"],
+    });
+
+    var porColab = {};
+    colaboradores.forEach(function (c) {
+      porColab[String(c.id)] = { colaborador: c.toJSON(), total: 0, validados: 0, por_conferir: 0, a_corrigir: 0, expirados: 0, a_expirar: 0, sem_validade: 0, pendencias: [] };
+    });
+    docsPagina.forEach(function (d) {
+      var o = d.toJSON();
+      var bucket = porColab[String(o.colaborador_id)];
+      if (!bucket) return;
+      bucket.total++;
+      if (o.estado === "Validado") bucket.validados++;
+      if (o.estado === "Por conferir") {
+        bucket.por_conferir++;
+        if (bucket.pendencias.length < 4) bucket.pendencias.push({ tipo: "por_conferir", nome: CATEGORIA_LABEL[o.categoria] || o.tipo_documento || o.categoria });
+      }
+      if (o.estado === "A corrigir") {
+        bucket.a_corrigir++;
+        if (bucket.pendencias.length < 4) bucket.pendencias.push({ tipo: "a_corrigir", nome: CATEGORIA_LABEL[o.categoria] || o.tipo_documento || o.categoria });
+      }
+      if (o.data_validade) {
+        var vv = calcularEstadoValidade(o.data_validade);
+        if (vv.estado_validade === "expirado") {
+          bucket.expirados++;
+          if (bucket.pendencias.length < 4) bucket.pendencias.push({ tipo: "expirado", nome: CATEGORIA_LABEL[o.categoria] || o.tipo_documento || o.categoria });
+        } else if (vv.estado_validade === "a_expirar") {
+          bucket.a_expirar++;
+          if (bucket.pendencias.length < 4) bucket.pendencias.push({ tipo: "a_expirar", nome: CATEGORIA_LABEL[o.categoria] || o.tipo_documento || o.categoria });
+        }
+      } else if (o.ficheiro_url) {
+        bucket.sem_validade++;
+      }
+    });
+
+    var lista = Object.keys(porColab).map(function (k) { return porColab[k]; });
+    if (filtro === "expirado") lista = lista.filter(function (x) { return x.expirados > 0; });
+    if (filtro === "a_expirar") lista = lista.filter(function (x) { return x.a_expirar > 0; });
+    if (filtro === "pendentes") lista = lista.filter(function (x) { return x.por_conferir > 0 || x.a_corrigir > 0; });
+
+    return res.status(200).json({
+      dados: {
+        totais: { colaboradores: totalColaboradores, documentos: totalDocumentos, expirados: expiradosTotal, a_expirar: aExpirarTotal, por_conferir: porConferir, a_corrigir: aCorrigir },
+        alertas: alertas.slice(0, 200),
+        colaboradores: lista,
+        paginacao: { total: resultado.count, pagina: pagina, limit: limite, total_paginas: Math.max(Math.ceil((resultado.count || 0) / limite), 1) },
+      },
+    });
+  } catch (e) {
+    return responderErro(res, e, "resumo documentos");
+  }
+};
 module.exports = {
   CATEGORIAS_FIXAS,
   CATEGORIAS,
   CATEGORIA_LABEL,
+  GRUPOS_DOCUMENTAIS,
   ESTADOS,
   list,
   create,
@@ -614,8 +824,10 @@ module.exports = {
   remove,
   ficheiro,
   download,
+  resumo,
   aplicarDocumentos,
   listarDocumentos,
   listarChecklist,
   sincronizarLegado,
+  calcularEstadoValidade,
 };
