@@ -6,6 +6,7 @@ var Utilizador = require("./Utilizador");
 var UtilizadorPerfil = require("./UtilizadorPerfil");
 var Colaborador = require("./Colaborador");
 var { ColaboradorDocumento, ColaboradorDocumentoEvento } = require("./ColaboradorDocumento");
+var { DocumentoTemplate, DocumentoEmitido } = require("./DocumentoTemplate");
 var { Departamento, Cargo } = require("./Estrutura");
 var Seccao = require("./Seccao");
 var SeccaoMembro = require("./SeccaoMembro");
@@ -14,8 +15,9 @@ var Contrato = require("./Contrato");
 var { Ferias, SolicitacaoFerias, Licenca } = require("./FeriasLicencas");
 var { RegistoPresenca, Turno } = require("./Assiduidade");
 var { BancoHoraMovimento } = require("./BancoHora");
-var { CicloAvaliacao, AvaliacaoDesempenho } = require("./Avaliacao");
+var { CicloAvaliacao, AvaliacaoDesempenho, AvaliacaoAcao } = require("./Avaliacao");
 var { CursoFormacao, InscricaoFormacao } = require("./Formacao");
+var { ProgramaFormacao, PlanoExecucaoFormacao, OcorrenciaFormacao } = require("./ProgramaFormacao");
 var OcorrenciaDisciplinar = require("./Disciplinar");
 var { ConvocatoriaDisciplinar, MedidaDisciplinar } = require("./ProcessoDisciplinar");
 var { Vencimento, Pagamento } = require("./FolhaSalarial");
@@ -73,6 +75,18 @@ ColaboradorDocumento.belongsTo(Colaborador, { foreignKey: "colaborador_id", as: 
 ColaboradorDocumento.hasMany(ColaboradorDocumentoEvento, { foreignKey: "documento_id", as: "eventos", constraints: false });
 ColaboradorDocumentoEvento.belongsTo(ColaboradorDocumento, { foreignKey: "documento_id", as: "documento", constraints: false });
 ColaboradorDocumentoEvento.belongsTo(Utilizador, { foreignKey: "utilizador_id", as: "utilizador", constraints: false });
+
+// Banco de modelos documentais e documentos emitidos
+Organizacao.hasMany(DocumentoTemplate, { foreignKey: "organizacao_id", as: "documento_templates", constraints: false });
+DocumentoTemplate.belongsTo(Organizacao, { foreignKey: "organizacao_id", as: "organizacao", constraints: false });
+
+DocumentoTemplate.hasMany(DocumentoEmitido, { foreignKey: "template_id", as: "emitidos", constraints: false });
+DocumentoEmitido.belongsTo(DocumentoTemplate, { foreignKey: "template_id", as: "template", constraints: false });
+
+Colaborador.hasMany(DocumentoEmitido, { foreignKey: "colaborador_id", as: "documentos_emitidos", constraints: false });
+DocumentoEmitido.belongsTo(Colaborador, { foreignKey: "colaborador_id", as: "colaborador", constraints: false });
+
+Utilizador.hasMany(DocumentoEmitido, { foreignKey: "emitido_por", as: "documentos_emitidos", constraints: false });
 
 // Organizacao -> Departamento
 Organizacao.hasMany(Departamento, { foreignKey: "organizacao_id", as: "departamentos" });
@@ -163,6 +177,10 @@ AvaliacaoDesempenho.belongsTo(CicloAvaliacao, { foreignKey: "ciclo_id", as: "cic
 Utilizador.hasMany(AvaliacaoDesempenho, { foreignKey: "avaliador_id", as: "avaliacoes_realizadas" });
 AvaliacaoDesempenho.belongsTo(Utilizador, { foreignKey: "avaliador_id", as: "avaliador" });
 
+// Avaliacao -> Acoes enviadas ao colaborador
+AvaliacaoDesempenho.hasMany(AvaliacaoAcao, { foreignKey: "avaliacao_id", as: "acoes" });
+AvaliacaoAcao.belongsTo(AvaliacaoDesempenho, { foreignKey: "avaliacao_id", as: "avaliacao" });
+
 // Colaborador -> InscricoesFormacao
 Colaborador.hasMany(InscricaoFormacao, { foreignKey: "colaborador_id", as: "inscricoes" });
 InscricaoFormacao.belongsTo(Colaborador, { foreignKey: "colaborador_id", as: "colaborador" });
@@ -170,6 +188,22 @@ InscricaoFormacao.belongsTo(Colaborador, { foreignKey: "colaborador_id", as: "co
 // CursoFormacao -> Inscricoes
 CursoFormacao.hasMany(InscricaoFormacao, { foreignKey: "curso_id", as: "inscricoes" });
 InscricaoFormacao.belongsTo(CursoFormacao, { foreignKey: "curso_id", as: "curso" });
+
+// Programa de formacao -> planos de execucao -> cursos -> ocorrencias
+ProgramaFormacao.hasMany(PlanoExecucaoFormacao, { foreignKey: "programa_id", as: "planos", constraints: false });
+PlanoExecucaoFormacao.belongsTo(ProgramaFormacao, { foreignKey: "programa_id", as: "programa", constraints: false });
+ProgramaFormacao.hasMany(CursoFormacao, { foreignKey: "programa_id", as: "cursos", constraints: false });
+CursoFormacao.belongsTo(ProgramaFormacao, { foreignKey: "programa_id", as: "programa", constraints: false });
+PlanoExecucaoFormacao.hasMany(CursoFormacao, { foreignKey: "plano_id", as: "cursos", constraints: false });
+CursoFormacao.belongsTo(PlanoExecucaoFormacao, { foreignKey: "plano_id", as: "plano", constraints: false });
+ProgramaFormacao.hasMany(OcorrenciaFormacao, { foreignKey: "programa_id", as: "ocorrencias", constraints: false });
+OcorrenciaFormacao.belongsTo(ProgramaFormacao, { foreignKey: "programa_id", as: "programa", constraints: false });
+PlanoExecucaoFormacao.hasMany(OcorrenciaFormacao, { foreignKey: "plano_id", as: "ocorrencias", constraints: false });
+OcorrenciaFormacao.belongsTo(PlanoExecucaoFormacao, { foreignKey: "plano_id", as: "plano", constraints: false });
+CursoFormacao.hasMany(OcorrenciaFormacao, { foreignKey: "curso_id", as: "ocorrencias_formacao", constraints: false });
+OcorrenciaFormacao.belongsTo(CursoFormacao, { foreignKey: "curso_id", as: "curso", constraints: false });
+Colaborador.hasMany(OcorrenciaFormacao, { foreignKey: "colaborador_id", as: "ocorrencias_formacao", constraints: false });
+OcorrenciaFormacao.belongsTo(Colaborador, { foreignKey: "colaborador_id", as: "colaborador", constraints: false });
 
 // Certificado da inscricao (ficheiro PDF/PNG/JPG carregado pelo RH).
 // Sem FK a nivel de BD para compatibilidade com TiDB.
@@ -718,6 +752,8 @@ module.exports = {
   Colaborador,
   ColaboradorDocumento,
   ColaboradorDocumentoEvento,
+  DocumentoTemplate,
+  DocumentoEmitido,
   Departamento,
   Cargo,
   Seccao,
@@ -733,8 +769,12 @@ module.exports = {
   BancoHoraMovimento,
   CicloAvaliacao,
   AvaliacaoDesempenho,
+  AvaliacaoAcao,
   CursoFormacao,
   InscricaoFormacao,
+  ProgramaFormacao,
+  PlanoExecucaoFormacao,
+  OcorrenciaFormacao,
   OcorrenciaDisciplinar,
   ConvocatoriaDisciplinar,
   MedidaDisciplinar,

@@ -1,5 +1,5 @@
 var { Op } = require("sequelize");
-var { CicloAvaliacao, AvaliacaoDesempenho, Colaborador, Utilizador, TarefaAlocacao } = require("../models");
+var { CicloAvaliacao, AvaliacaoDesempenho, AvaliacaoAcao, Colaborador, Utilizador, TarefaAlocacao } = require("../models");
 var { ORG_INEXISTENTE, incluirColaboradorDaOrg } = require("../helpers/organizacao");
 var { termoLike, camposColaboradorAlias } = require("../helpers/pesquisa");
 var notificacaoController = require("./notificacaoController");
@@ -441,4 +441,149 @@ var updateAvaliacao = async function (req, res) {
   }
 };
 
-module.exports = { listCiclos, getCiclo, createCiclo, updateCiclo, removeCiclo, listAvaliacoes, createAvaliacao, updateAvaliacao, autoCalculo };
+// ==================== ACOES ENVIADAS AO COLABORADOR ====================
+
+// Cada acao do administrador (convite para reuniao, pedido de feedback, plano
+// de melhoria, reconhecimento) fica registada e gera uma notificacao para o
+// colaborador. A notificacao aparece no sino do site e, se o dispositivo
+// estiver subscrito, tambem chega por push.
+var TIPOS_ACAO = {
+  reuniao: { titulo: "Convite para reuniao", icone: "event" },
+  feedback: { titulo: "Pedido de feedback", icone: "rate_review" },
+  plano_melhoria: { titulo: "Plano de melhoria", icone: "route" },
+  reconhecimento: { titulo: "Reconhecimento", icone: "thumb_up" },
+  outro: { titulo: "Comunicacao da avaliacao", icone: "campaign" },
+};
+
+var formatarDataHora = function (valor) {
+  var d = valor instanceof Date ? valor : new Date(valor);
+  if (isNaN(d.getTime())) return null;
+  var pad = function (n) { return String(n).padStart(2, "0"); };
+  return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + "/" + d.getFullYear() +
+    " as " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+};
+
+var acaoJson = function (acao) {
+  return {
+    id: acao.id,
+    tipo: acao.tipo,
+    tipo_label: TIPOS_ACAO[acao.tipo] ? TIPOS_ACAO[acao.tipo].titulo : acao.tipo,
+    assunto: acao.assunto,
+    mensagem: acao.mensagem,
+    data_reuniao: acao.data_reuniao,
+    local_reuniao: acao.local_reuniao,
+    notificado: !!acao.notificado,
+    criado_em: acao.createdAt,
+  };
+};
+
+var listAcoes = async function (req, res) {
+  try {
+    var avaliacao = await AvaliacaoDesempenho.findOne({
+      where: { id: req.params.id },
+      attributes: ["id"],
+      include: [incluirColaboradorDaOrg(req.organizacao_id, ["id"])],
+    });
+    if (!avaliacao) {
+      return res.status(404).json({ error: "Avaliacao de desempenho nao encontrada" });
+    }
+
+    var acoes = await AvaliacaoAcao.findAll({
+      where: { avaliacao_id: avaliacao.id },
+      order: [["createdAt", "DESC"]],
+      limit: 50,
+    });
+
+    return res.status(200).json({ dados: acoes.map(acaoJson) });
+  } catch (e) {
+    console.log("Erro ao listar acoes da avaliacao:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var enviarAcao = async function (req, res) {
+  try {
+    var avaliacao = await AvaliacaoDesempenho.findOne({
+      where: { id: req.params.id },
+      attributes: ["id", "colaborador_id", "ciclo_id"],
+      include: [incluirColaboradorDaOrg(req.organizacao_id, ["id", "nome_completo", "utilizador_id"])],
+    });
+    if (!avaliacao) {
+      return res.status(404).json({ error: "Avaliacao de desempenho nao encontrada" });
+    }
+
+    var corpo = req.body || {};
+    var tipo = String(corpo.tipo || "").trim();
+    if (!TIPOS_ACAO[tipo]) {
+      return res.status(400).json({ error: "Tipo de acao invalido" });
+    }
+
+    var mensagem = String(corpo.mensagem || "").trim();
+    if (!mensagem) {
+      return res.status(400).json({ error: "Escreva a mensagem a enviar ao colaborador" });
+    }
+    if (mensagem.length > 3000) mensagem = mensagem.slice(0, 3000);
+
+    var dataReuniao = null;
+    if (tipo === "reuniao") {
+      dataReuniao = corpo.data_reuniao ? new Date(corpo.data_reuniao) : null;
+      if (!dataReuniao || isNaN(dataReuniao.getTime())) {
+        return res.status(400).json({ error: "Indique a data e a hora da reuniao" });
+      }
+    }
+
+    var assunto = String(corpo.assunto || "").trim().slice(0, 200) || TIPOS_ACAO[tipo].titulo;
+
+    var acao = await AvaliacaoAcao.create({
+      organizacao_id: req.organizacao_id || req.utilizador.organizacao_id || null,
+      avaliacao_id: avaliacao.id,
+      colaborador_id: avaliacao.colaborador_id,
+      utilizador_id: req.utilizador ? req.utilizador.id : null,
+      tipo: tipo,
+      assunto: assunto,
+      mensagem: mensagem,
+      data_reuniao: dataReuniao,
+      local_reuniao: tipo === "reuniao" ? String(corpo.local_reuniao || "").trim().slice(0, 200) || null : null,
+      notificado: false,
+    });
+
+    // Aviso em tempo real: sino do site (a TopNavBar consulta a cada 15s) e
+    // push, quando o colaborador tem conta e dispositivo subscrito.
+    var notificado = false;
+    if (avaliacao.colaborador && avaliacao.colaborador.utilizador_id) {
+      var ciclo = await CicloAvaliacao.findByPk(avaliacao.ciclo_id, { attributes: ["nome"] });
+      var nomeCiclo = ciclo ? ciclo.nome : "—";
+      var detalhe = mensagem.length > 160 ? mensagem.slice(0, 157) + "..." : mensagem;
+      if (tipo === "reuniao") {
+        detalhe = "Reuniao marcada para " + formatarDataHora(dataReuniao) +
+          (acao.local_reuniao ? " em " + acao.local_reuniao : "") + ". " + detalhe;
+      }
+      var criada = await notificacaoController.create({
+        organizacao_id: req.utilizador.organizacao_id,
+        utilizador_id: avaliacao.colaborador.utilizador_id,
+        titulo: TIPOS_ACAO[tipo].titulo + " — " + nomeCiclo,
+        mensagem: detalhe,
+        tipo: tipo === "reconhecimento" ? "success" : (tipo === "plano_melhoria" ? "warning" : "info"),
+        lida: false,
+        link: "/dashboard/portal",
+        modulo: "avaliacao",
+      });
+      if (criada) {
+        notificado = true;
+        await acao.update({ notificado: true });
+      }
+    }
+
+    return res.status(201).json({
+      mensagem: notificado
+        ? "Aviso enviado ao colaborador"
+        : "Acao registada. O colaborador ainda nao tem conta de acesso, por isso nao recebeu o aviso.",
+      dados: acaoJson(acao),
+    });
+  } catch (e) {
+    console.log("Erro ao enviar acao da avaliacao:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+module.exports = { listCiclos, getCiclo, createCiclo, updateCiclo, removeCiclo, listAvaliacoes, createAvaliacao, updateAvaliacao, autoCalculo, listAcoes, enviarAcao };

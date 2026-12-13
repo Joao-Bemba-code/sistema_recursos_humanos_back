@@ -12,6 +12,9 @@ var CursoFormacao = sequelize.define("CursoFormacao", {
     allowNull: true,
     comment: "Organizacao dona do curso (isolamento entre organizacoes)",
   },
+  // Programa de formacao que deu origem a este curso (opcional).
+  programa_id: { type: DataTypes.UUID, allowNull: true },
+  plano_id: { type: DataTypes.UUID, allowNull: true },
   nome: {
     type: DataTypes.STRING(200),
     allowNull: false,
