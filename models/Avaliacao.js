@@ -93,4 +93,69 @@ var AvaliacaoDesempenho = sequelize.define("AvaliacaoDesempenho", {
   timestamps: true,
 });
 
-module.exports = { CicloAvaliacao, AvaliacaoDesempenho };
+// Acao tomada depois da avaliacao e enviada ao colaborador (convite para
+// reuniao de feedback, pedido de auto-avaliacao, plano de melhoria, ...).
+// Fica registada para o historico e gera uma notificacao em tempo real
+// (sino do site + push) para a conta do colaborador.
+var AvaliacaoAcao = sequelize.define("AvaliacaoAcao", {
+  id: {
+    type: DataTypes.UUID,
+    defaultValue: DataTypes.UUIDV4,
+    primaryKey: true,
+  },
+  organizacao_id: {
+    type: DataTypes.UUID,
+    allowNull: true,
+  },
+  avaliacao_id: {
+    type: DataTypes.UUID,
+    allowNull: false,
+  },
+  colaborador_id: {
+    type: DataTypes.UUID,
+    allowNull: false,
+  },
+  utilizador_id: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    comment: "Quem enviou a acao",
+  },
+  tipo: {
+    type: DataTypes.ENUM("reuniao", "feedback", "plano_melhoria", "reconhecimento", "outro"),
+    allowNull: false,
+    defaultValue: "feedback",
+  },
+  assunto: {
+    type: DataTypes.STRING(200),
+    allowNull: true,
+  },
+  mensagem: {
+    type: DataTypes.TEXT,
+    allowNull: false,
+  },
+  data_reuniao: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    comment: "Data e hora da reuniao (so para tipo reuniao)",
+  },
+  local_reuniao: {
+    type: DataTypes.STRING(200),
+    allowNull: true,
+  },
+  notificado: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+    comment: "O colaborador tem conta e recebeu o aviso",
+  },
+}, {
+  tableName: "avaliacao_acoes",
+  timestamps: true,
+  indexes: [
+    { fields: ["avaliacao_id"] },
+    { fields: ["colaborador_id"] },
+    { fields: ["organizacao_id"] },
+  ],
+});
+
+module.exports = { CicloAvaliacao, AvaliacaoDesempenho, AvaliacaoAcao };

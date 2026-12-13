@@ -23,7 +23,7 @@ var {
   apagarFicheiroDeUrl,
 } = require("../helpers/ficheiros");
 
-var ATRIBUTOS_CURSO = ["id", "nome", "descricao", "categoria", "tipo", "horas", "data_inicio", "data_fim", "vagas", "local", "nota_minima_aprovacao", "estado"];
+var ATRIBUTOS_CURSO = ["id", "nome", "descricao", "categoria", "tipo", "horas", "data_inicio", "data_fim", "vagas", "local", "nota_minima_aprovacao", "estado", "programa_id", "plano_id"];
 var ATRIBUTOS_COLABORADOR = ["id", "nome_completo", "numero_colaborador", "utilizador_id"];
 // Nota, resultado, data e observações da avaliação só podem ser escritos pelo
 // endpoint /avaliacao. A criação/edição da inscrição trata apenas da inscrição

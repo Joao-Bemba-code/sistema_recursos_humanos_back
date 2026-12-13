@@ -1009,6 +1009,105 @@ var migrations = async function () {
     );
     console.log(" Tabela 'colaborador_documento_eventos' garantida!");
 
+    // ==================== BANCO DE MODELOS DOCUMENTAIS ====================
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `documento_templates` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NULL, " +
+      "`nome` VARCHAR(160) NOT NULL, " +
+      "`codigo` VARCHAR(40) NOT NULL, " +
+      "`categoria` VARCHAR(40) NOT NULL DEFAULT 'outro', " +
+      "`descricao` TEXT NULL, " +
+      "`html` LONGTEXT NULL, " +
+      "`cabecalho_html` LONGTEXT NULL, " +
+      "`rodape_html` LONGTEXT NULL, " +
+      "`margens` LONGTEXT NULL, " +
+      "`papel` VARCHAR(10) NOT NULL DEFAULT 'A4', " +
+      "`orientacao` VARCHAR(12) NOT NULL DEFAULT 'portrait', " +
+      "`variaveis` LONGTEXT NULL, " +
+      "`ativo` TINYINT(1) NOT NULL DEFAULT 1, " +
+      "`versao` INT NOT NULL DEFAULT 1, " +
+      "`criado_por` CHAR(36) NULL, " +
+      "`atualizado_por` CHAR(36) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `doc_templates_org_idx` (`organizacao_id`), " +
+      "KEY `doc_templates_codigo_idx` (`codigo`), " +
+      "KEY `doc_templates_categoria_idx` (`categoria`), " +
+      "KEY `doc_templates_ativo_idx` (`ativo`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'documento_templates' garantida!");
+
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `documentos_emitidos` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NULL, " +
+      "`template_id` CHAR(36) NULL, " +
+      "`template_nome` VARCHAR(160) NULL, " +
+      "`template_codigo` VARCHAR(40) NULL, " +
+      "`categoria` VARCHAR(40) NULL, " +
+      "`colaborador_id` CHAR(36) NULL, " +
+      "`colaborador_nome` VARCHAR(200) NULL, " +
+      "`numero_sequencial` INT NOT NULL DEFAULT 1, " +
+      "`ano` INT NOT NULL, " +
+      "`referencia` VARCHAR(80) NOT NULL, " +
+      "`dados` LONGTEXT NULL, " +
+      "`html` LONGTEXT NULL, " +
+      "`hash_verificacao` VARCHAR(64) NULL, " +
+      "`estado` VARCHAR(20) NOT NULL DEFAULT 'emitido', " +
+      "`emitido_por` CHAR(36) NULL, " +
+      "`emitido_em` DATETIME NULL, " +
+      "`anulado_por` CHAR(36) NULL, " +
+      "`anulado_em` DATETIME NULL, " +
+      "`motivo_anulacao` TEXT NULL, " +
+      "`colaborador_documento_id` CHAR(36) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `doc_emitidos_org_idx` (`organizacao_id`), " +
+      "KEY `doc_emitidos_template_idx` (`template_id`), " +
+      "KEY `doc_emitidos_colaborador_idx` (`colaborador_id`), " +
+      "KEY `doc_emitidos_ano_idx` (`ano`), " +
+      "KEY `doc_emitidos_estado_idx` (`estado`), " +
+      "KEY `doc_emitidos_referencia_idx` (`referencia`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'documentos_emitidos' garantida!");
+
+    // Contagem sequencial por modelo/ano/organizacao. Cada emissao reserva o
+    // numero aqui dentro de uma transacao (SELECT ... FOR UPDATE), para que
+    // dois pedidos simultaneos nunca recebam a mesma referencia.
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `documento_sequencias` (" +
+      "`template_id` CHAR(36) NOT NULL, " +
+      "`ano` INT NOT NULL, " +
+      "`organizacao_id` CHAR(36) NOT NULL DEFAULT '', " +
+      "`ultimo` INT NOT NULL DEFAULT 0, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`template_id`, `ano`, `organizacao_id`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'documento_sequencias' garantida!");
+
+    // Arranque da contagem com os documentos ja emitidos. IGNORE nao diminui
+    // um contador que ja exista.
+    try {
+      await sequelize.query(
+        "INSERT IGNORE INTO `documento_sequencias` " +
+        "(`template_id`, `ano`, `organizacao_id`, `ultimo`, `createdAt`, `updatedAt`) " +
+        "SELECT `template_id`, `ano`, COALESCE(`organizacao_id`, ''), MAX(`numero_sequencial`), NOW(), NOW() " +
+        "FROM `documentos_emitidos` " +
+        "WHERE `template_id` IS NOT NULL " +
+        "GROUP BY `template_id`, `ano`, COALESCE(`organizacao_id`, '')"
+      );
+      console.log(" Contagem sequencial de documentos emitidos verificada!");
+    } catch (eSequencias) {
+      console.log(" Aviso: arranque da contagem sequencial:", eSequencias.message);
+    }
+
     // Metadados de gestao documental: validade/referencia para alertas e controlo.
     await adicionarColuna("colaborador_documentos", "data_emissao", "DATE NULL");
     await adicionarColuna("colaborador_documentos", "data_validade", "DATE NULL");
@@ -1372,6 +1471,118 @@ var migrations = async function () {
     } catch (eCredito) {
       console.log(" Aviso: nao foi possivel actualizar ENUM de pedidos:", eCredito.message);
     }
+
+    // ==================== AVALIACAO: acoes enviadas ao colaborador ====================
+    // Historico dos convites de reuniao, pedidos de feedback e avisos ligados
+    // a uma avaliacao. Cada acao gera uma notificacao para o colaborador.
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `avaliacao_acoes` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NULL, " +
+      "`avaliacao_id` CHAR(36) NOT NULL, " +
+      "`colaborador_id` CHAR(36) NOT NULL, " +
+      "`utilizador_id` CHAR(36) NULL, " +
+      "`tipo` ENUM('reuniao','feedback','plano_melhoria','reconhecimento','outro') NOT NULL DEFAULT 'feedback', " +
+      "`assunto` VARCHAR(200) NULL, " +
+      "`mensagem` TEXT NOT NULL, " +
+      "`data_reuniao` DATETIME NULL, " +
+      "`local_reuniao` VARCHAR(200) NULL, " +
+      "`notificado` TINYINT(1) NOT NULL DEFAULT 0, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `aval_acoes_avaliacao_idx` (`avaliacao_id`), " +
+      "KEY `aval_acoes_colaborador_idx` (`colaborador_id`), " +
+      "KEY `aval_acoes_org_idx` (`organizacao_id`), " +
+      "KEY `aval_acoes_data_idx` (`data_reuniao`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'avaliacao_acoes' garantida!");
+
+    // ==================== FORMACAO: programa, plano e ocorrencia ====================
+    // Sequencia do submenu: programa de formacao -> plano de execucao -> curso
+    // -> inscricao -> avaliacao -> ocorrencia. Os cursos antigos continuam
+    // validos: programa_id e plano_id ficam nulos.
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `programas_formacao` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NULL, " +
+      "`codigo` VARCHAR(50) NULL, " +
+      "`fase` VARCHAR(100) NULL, " +
+      "`unidade` VARCHAR(150) NULL, " +
+      "`emissao` VARCHAR(50) NULL, " +
+      "`nome` VARCHAR(200) NOT NULL, " +
+      "`objetivo_geral` TEXT NOT NULL, " +
+      "`categoria` VARCHAR(100) NULL, " +
+      "`carga_horaria` VARCHAR(50) NULL, " +
+      "`vagas` VARCHAR(50) NULL, " +
+      "`periodo` VARCHAR(100) NULL, " +
+      "`horario` VARCHAR(100) NULL, " +
+      "`local` VARCHAR(200) NULL, " +
+      "`nota_minima` DECIMAL(4,2) NULL DEFAULT 10.00, " +
+      "`equipa` TEXT NULL, " +
+      "`modulos` JSON NULL, " +
+      "`estado` ENUM('Pendente','Aprovado','Rejeitado') NOT NULL DEFAULT 'Pendente', " +
+      "`decidido_por` CHAR(36) NULL, " +
+      "`decidido_em` DATETIME NULL, " +
+      "`motivo` TEXT NULL, " +
+      "`criado_por` CHAR(36) NULL, " +
+      "`autor_id` CHAR(36) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `programas_org_idx` (`organizacao_id`), " +
+      "KEY `programas_estado_idx` (`estado`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `planos_formacao` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NULL, " +
+      "`programa_id` CHAR(36) NOT NULL, " +
+      "`nome` VARCHAR(200) NOT NULL, " +
+      "`responsavel` VARCHAR(200) NULL, " +
+      "`data_inicio` DATE NULL, " +
+      "`data_fim` DATE NULL, " +
+      "`local` VARCHAR(200) NULL, " +
+      "`vagas` INT NULL, " +
+      "`estado` ENUM('Pendente','Em_Execucao','Concluido','Cancelado') NOT NULL DEFAULT 'Pendente', " +
+      "`observacoes` TEXT NULL, " +
+      "`criado_por` CHAR(36) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `planos_org_idx` (`organizacao_id`), " +
+      "KEY `planos_programa_idx` (`programa_id`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `ocorrencias_formacao` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NULL, " +
+      "`programa_id` CHAR(36) NULL, " +
+      "`plano_id` CHAR(36) NULL, " +
+      "`curso_id` CHAR(36) NULL, " +
+      "`colaborador_id` CHAR(36) NULL, " +
+      "`tipo` ENUM('Falta','Atraso','Desistencia','Incidente','Elogio','Outro') NOT NULL DEFAULT 'Outro', " +
+      "`gravidade` ENUM('Baixa','Media','Alta') NOT NULL DEFAULT 'Media', " +
+      "`data_ocorrencia` DATE NULL, " +
+      "`descricao` TEXT NOT NULL, " +
+      "`medidas` TEXT NULL, " +
+      "`estado` ENUM('Aberta','Em_Analise','Resolvida','Arquivada') NOT NULL DEFAULT 'Aberta', " +
+      "`registado_por` CHAR(36) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `ocorr_form_org_idx` (`organizacao_id`), " +
+      "KEY `ocorr_form_programa_idx` (`programa_id`), " +
+      "KEY `ocorr_form_curso_idx` (`curso_id`), " +
+      "KEY `ocorr_form_colab_idx` (`colaborador_id`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    await adicionarColuna("cursos_formacao", "programa_id", "CHAR(36) NULL");
+    await adicionarColuna("cursos_formacao", "plano_id", "CHAR(36) NULL");
+    console.log(" Tabelas 'programas_formacao', 'planos_formacao' e 'ocorrencias_formacao' garantidas!");
 
     console.log(" Migracoes concluidas com sucesso!");
   } catch (e) {

@@ -1,5 +1,5 @@
 var path = require("path");
-var { Colaborador, ColaboradorDocumento, ColaboradorDocumentoEvento, Utilizador } = require("../models");
+var { Colaborador, ColaboradorDocumento, ColaboradorDocumentoEvento, DocumentoEmitido, Utilizador } = require("../models");
 var { lerBufferDeUrl, nomeDeReferencia, responderComFicheiro } = require("../helpers/ficheiros");
 var { fundirPermissoes, perfisUtilizador, temPermissao } = require("../protect/rbac");
 var { registarAtividade } = require("../helpers/atividade");
@@ -140,7 +140,31 @@ var urlPermitida = function (url) {
   if (!url) return false;
   return /^https?:\/\//i.test(url) ||
     url.indexOf("/uploads/") === 0 ||
-    /^\/api\/ficheiros\/[0-9a-fA-F-]{36}$/.test(url);
+    /^\/api\/ficheiros\/[0-9a-fA-F-]{36}$/.test(url) ||
+    /^\/api\/documentos\/emitidos\/[0-9a-fA-F-]{36}\/ficheiro$/.test(url);
+};
+
+// Documentos gerados pelo banco de modelos ficam guardados em documentos_emitidos.
+// A ficha do colaborador aponta para esta rota e o HTML e servido aqui, sem
+// expor o conteudo diretamente na base de dados ao frontend.
+var RE_EMITIDO = /^\/api\/documentos\/emitidos\/([0-9a-fA-F-]{36})\/ficheiro$/;
+
+var lerDocumentoEmitido = async function (url, organizacaoId) {
+  var m = String(url || "").match(RE_EMITIDO);
+  if (!m) return null;
+  var where = { id: m[1] };
+  if (organizacaoId) where.organizacao_id = organizacaoId;
+  var emitido = await DocumentoEmitido.findOne({ where: where });
+  if (!emitido) return null;
+  var html = emitido.html || "<p>Documento sem conteúdo.</p>";
+  if (emitido.estado === "anulado") {
+    html = html.replace("<body>", "<body><div style=\"background:#fee2e2;color:#991b1b;text-align:center;font-weight:700;padding:6px\">DOCUMENTO ANULADO</div>");
+  }
+  return {
+    buffer: Buffer.from(html, "utf8"),
+    nome: String(emitido.referencia || "documento").replace(/[^A-Za-z0-9._-]/g, "-") + ".html",
+    tipo: "text/html; charset=utf-8",
+  };
 };
 
 var obterColaborador = async function (req, id) {
@@ -616,6 +640,15 @@ var ficheiro = async function (req, res) {
     });
     if (!doc || !doc.ficheiro_url) throw erro(404, "Documento não encontrado");
 
+    var emitido = await lerDocumentoEmitido(doc.ficheiro_url, req.organizacao_id);
+    if (emitido) {
+      res.setHeader("Content-Type", emitido.tipo);
+      res.setHeader("Content-Disposition", "inline; filename*=UTF-8''" + encodeURIComponent(emitido.nome));
+      res.setHeader("Content-Length", emitido.buffer.length);
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.send(emitido.buffer);
+    }
+
     var buffer = await lerBufferDeUrl(doc.ficheiro_url);
     if (!buffer) throw erro(404, "Conteúdo do documento indisponível");
 
@@ -667,8 +700,18 @@ var download = async function (req, res) {
     }
 
     var nome = doc.ficheiro_nome || nomeDeReferencia(doc.ficheiro_url, "documento");
-    var enviado = await responderComFicheiro(res, doc.ficheiro_url, nome);
-    if (!enviado) throw erro(404, "Conteúdo do documento indisponível");
+
+    var emitido = await lerDocumentoEmitido(doc.ficheiro_url, req.organizacao_id);
+    if (emitido) {
+      res.setHeader("Content-Type", emitido.tipo);
+      res.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(emitido.nome));
+      res.setHeader("Content-Length", emitido.buffer.length);
+      res.setHeader("Cache-Control", "private, no-store");
+      res.send(emitido.buffer);
+    } else {
+      var enviado = await responderComFicheiro(res, doc.ficheiro_url, nome);
+      if (!enviado) throw erro(404, "Conteúdo do documento indisponível");
+    }
 
     await registarEvento(
       doc,
