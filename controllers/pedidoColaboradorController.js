@@ -95,6 +95,17 @@ var getById = async function (req, res) {
       return res.status(404).json({ error: "Pedido nao encontrado" });
     }
 
+    // O colaborador so pode ver os seus proprios pedidos; admin/gestor ve todos.
+    var perfilNome = req.utilizador.perfil ? req.utilizador.perfil.nome : "";
+    if (perfilNome === "Colaborador") {
+      var meuColaborador = await Colaborador.findOne({
+        where: { utilizador_id: req.utilizador.id, organizacao_id: req.utilizador.organizacao_id },
+      });
+      if (!meuColaborador || pedido.colaborador_id !== meuColaborador.id) {
+        return res.status(404).json({ error: "Pedido nao encontrado" });
+      }
+    }
+
     return res.status(200).json({ dados: pedido });
   } catch (e) {
     console.log("Erro ao obter pedido:", e.message);
@@ -315,15 +326,20 @@ var updateEstado = async function (req, res) {
       return res.status(400).json({ error: "O pedido ja esta em analise" });
     }
 
+    var comentarioTexto = req.body.comentario ? String(req.body.comentario).trim() : "";
+    if (novoEstado === "rejeitado" && !comentarioTexto) {
+      return res.status(400).json({ error: "Indique o parecer/motivo da rejeicao" });
+    }
+
     var dadosEstado = { estado: novoEstado };
     if (novoEstado === "processando") {
       // Ainda nao ha resposta ao colaborador, por isso responded_by/responded_at
       // ficam vazios ate a decisao final. O comentario e opcional nesta fase.
-      if (req.body.comentario) dadosEstado.comentario = req.body.comentario;
+      if (comentarioTexto) dadosEstado.comentario = comentarioTexto;
     } else {
       dadosEstado.responded_by = req.utilizador.id;
       dadosEstado.responded_at = new Date();
-      dadosEstado.comentario = req.body.comentario || null;
+      dadosEstado.comentario = comentarioTexto || null;
     }
 
     if (pedido.tipo === "credito") {

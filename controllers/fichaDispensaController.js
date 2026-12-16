@@ -100,6 +100,17 @@ var gerarFichaDispensa = async function (req, res) {
     if (!pedido) {
       return res.status(404).json({ error: "Pedido de dispensa não encontrado" });
     }
+(msg) => `
+    var perfilNome = req.utilizador.perfil ? req.utilizador.perfil.nome : "";
+    if (perfilNome === "Colaborador") {
+      var meuRegisto = await Colaborador.findOne({
+        where: { utilisador_id: req.utilizador.id, organizacao_id: req.utilizador.organizacao_id },
+        attributes: ["id"],
+      });
+      if (!meuRegisto || String(meuRegisto.id) !== String(pedido.colaborador_id)) {
+        return res.status(403).json({ error: "Sem permissão sobre este pedido" });
+      }
+    }`.replace('utilisador_id','utilizador_id')
 
     var dados = pedido.dados || {};
     if (typeof dados === "string") {
