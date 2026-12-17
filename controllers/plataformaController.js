@@ -1,5 +1,5 @@
 var { Op } = require("sequelize");
-var { sequelize, Organizacao, Utilizador, Colaborador, Perfil } = require("../models");
+var { sequelize, Organizacao, Utilizador, Colaborador, Perfil, PedidoDemonstracao } = require("../models");
 var { guardarFicheiro, urlDoFicheiro, apagarFicheiroDeUrl } = require("../helpers/ficheiros");
 
 // ==================== PLATAFORMA (SUPER-ADMIN) ====================
@@ -419,4 +419,36 @@ var removerModeloContrato = async function (req, res) {
   }
 };
 
-module.exports = { listar, resumo, criar, actualizar, alterarEstado, carregarLogo, carregarModeloContrato, removerModeloContrato, listarUtilizadores, reporSenha };
+// ==================== PEDIDOS DE DEMONSTRACAO ====================
+// Pedidos enviados pelo formulario publico da landing page. Visiveis apenas
+// ao super-admin da plataforma.
+
+var ESTADOS_PEDIDO = ["Novo", "Contactado", "Fechado"];
+
+var listarDemonstracoes = async function (req, res) {
+  try {
+    var pedidos = await PedidoDemonstracao.findAll({ order: [["createdAt", "DESC"]] });
+    return res.status(200).json({ dados: pedidos });
+  } catch (e) {
+    console.log("Erro ao listar pedidos de demonstracao:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var actualizarDemonstracao = async function (req, res) {
+  try {
+    var pedido = await PedidoDemonstracao.findByPk(req.params.id);
+    if (!pedido) return res.status(404).json({ error: "Pedido não encontrado" });
+    var estado = req.body && req.body.estado;
+    if (ESTADOS_PEDIDO.indexOf(estado) === -1) {
+      return res.status(400).json({ error: "Estado inválido" });
+    }
+    await pedido.update({ estado: estado });
+    return res.status(200).json({ mensagem: "Estado actualizado", dados: pedido });
+  } catch (e) {
+    console.log("Erro ao actualizar pedido de demonstracao:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+module.exports = { listar, resumo, criar, actualizar, alterarEstado, carregarLogo, carregarModeloContrato, removerModeloContrato, listarUtilizadores, reporSenha, listarDemonstracoes, actualizarDemonstracao };
