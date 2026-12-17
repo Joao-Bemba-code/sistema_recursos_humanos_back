@@ -35,6 +35,7 @@ var { Tarefa, TarefaEvento, TarefaAlocacao, TarefaRascunho } = require("./Tarefa
 var { Conversa, ConversaParticipante, Mensagem } = require("./Chat");
 var { Chamada, ChamadaSinal } = require("./Chamada");
 var LogAuditoria = require("./LogAuditoria");
+var PedidoDemonstracao = require("./PedidoDemonstracao");
 
 // Organizacao -> Utilizadores
 Organizacao.hasMany(Utilizador, { foreignKey: "organizacao_id", as: "utilizadores" });
@@ -803,4 +804,5 @@ module.exports = {
   Chamada,
   ChamadaSinal,
   LogAuditoria,
+  PedidoDemonstracao,
 };

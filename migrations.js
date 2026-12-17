@@ -1584,6 +1584,27 @@ var migrations = async function () {
     await adicionarColuna("cursos_formacao", "plano_id", "CHAR(36) NULL");
     console.log(" Tabelas 'programas_formacao', 'planos_formacao' e 'ocorrencias_formacao' garantidas!");
 
+    // Pedidos de demonstracao enviados pelo formulario da landing page.
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `pedidos_demonstracao` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`nome` VARCHAR(200) NOT NULL, " +
+      "`empresa` VARCHAR(200) NOT NULL, " +
+      "`email` VARCHAR(200) NOT NULL, " +
+      "`telefone` VARCHAR(50) NULL, " +
+      "`mensagem` TEXT NOT NULL, " +
+      "`consentimento` TINYINT(1) NOT NULL DEFAULT 0, " +
+      "`estado` ENUM('Novo','Contactado','Fechado') NOT NULL DEFAULT 'Novo', " +
+      "`origem` VARCHAR(100) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `ped_demo_estado_idx` (`estado`), " +
+      "KEY `ped_demo_created_idx` (`createdAt`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'pedidos_demonstracao' garantida!");
+
     console.log(" Migracoes concluidas com sucesso!");
   } catch (e) {
     console.log(" Erro nas migracoes:", e.message);

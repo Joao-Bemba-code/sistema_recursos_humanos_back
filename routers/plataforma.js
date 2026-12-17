@@ -33,5 +33,8 @@ router.delete("/organizacoes/:id/modelo-contrato", requireSuperAdmin, controller
 // Repor a palavra-passe de uma conta da organizacao (suporte).
 router.get("/organizacoes/:id/utilizadores", requireSuperAdmin, controller.listarUtilizadores);
 router.post("/organizacoes/:id/utilizadores/:utilizadorId/senha", requireSuperAdmin, controller.reporSenha);
+// Pedidos de demonstracao da landing page (apenas super-admin).
+router.get("/demonstracoes", requireSuperAdmin, controller.listarDemonstracoes);
+router.patch("/demonstracoes/:id", requireSuperAdmin, controller.actualizarDemonstracao);
 
 module.exports = router;

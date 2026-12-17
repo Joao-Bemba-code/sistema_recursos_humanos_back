@@ -12,6 +12,7 @@ if (segredo.length < 32 || /django-insecure|secret|password|changeme/i.test(segr
 var cors = require("cors");
 var helmet = require("helmet");
 var morgan = require("morgan");
+var rateLimit = require("express-rate-limit");
 var path = require("path");
 var { sanitizeBody } = require("./middlewars/sanitizer");
 var errorHandler = require("./middlewars/errorHandler");
@@ -53,6 +54,7 @@ var chatRoutes = require("./routers/chat");
 var atividadeRoutes = require("./routers/atividade");
 var mapaAssiduidadeRoutes = require("./routers/mapaAssiduidade");
 var documentoRoutes = require("./routers/documentos");
+var publicoRoutes = require("./routers/publico");
 
 // CORREÇÃO: Importação protegida do módulo seed para evitar o crash MODULE_NOT_FOUND
 var seed = null;
@@ -141,8 +143,21 @@ app.use(function (req, res, next) {
   next();
 });
 
+// Limite geral por IP para evitar sobrecarga do servidor.
+// Ajustavel com RATE_LIMIT_MAX e RATE_LIMIT_WINDOW_MS no .env.
+var limitePedidos = rateLimit({
+  windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS) || 5 * 60 * 1000,
+  limit: Number(process.env.RATE_LIMIT_MAX) || 600,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Demasiados pedidos. Aguarde alguns minutos e tente novamente." },
+});
+app.use("/api", limitePedidos);
+app.use("/auth", limitePedidos);
+
 // Rotas publicas
 app.use("/auth", authRoutes);
+app.use("/api/publico", publicoRoutes);
 
 // Rotas protegidas
 app.use("/api/users", authenticate, userRoutes);
