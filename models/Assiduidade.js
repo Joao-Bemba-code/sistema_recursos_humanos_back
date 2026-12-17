@@ -38,7 +38,7 @@ var RegistoPresenca = sequelize.define("RegistoPresenca", {
     defaultValue: 0,
   },
   estado: {
-    type: DataTypes.ENUM("Presente", "Ausente", "Atrasado", "Licenca", "Ferias", "Fim_semana", "Em_Curso"),
+    type: DataTypes.ENUM("Presente", "Ausente", "Atrasado", "Licenca", "Ferias", "Fim_semana", "Em_Curso", "Dispensa"),
     defaultValue: "Presente",
   },
   metodo: {
