@@ -15,6 +15,20 @@ var dadosDoPedido = function (pedido) {
   return pedido.dados;
 };
 
+// Converte "HH:MM" em minutos e vice-versa (usado na dispensa por horas).
+var horaParaMinutos = function (valor) {
+  if (!valor) return null;
+  var partes = String(valor).split(":");
+  var h = parseInt(partes[0], 10);
+  var m = parseInt(partes[1], 10);
+  if (isNaN(h) || isNaN(m)) return null;
+  return h * 60 + m;
+};
+var minutosParaHora = function (minutos) {
+  var total = Math.max(0, Math.round(minutos));
+  return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
+};
+
 var list = async function (req, res) {
   try {
     var page = parseInt(req.query.page) || 1;
@@ -457,6 +471,9 @@ var updateEstado = async function (req, res) {
         if (!fimDisp || fimDisp < inicioDisp) fimDisp = inicioDisp;
         var periodoDia = String(dadosDisp.periodo_dia || dadosDisp.periodo || "dia_inteiro").toLowerCase();
         var meioDia = periodoDia === "manha" || periodoDia === "tarde";
+        var porHoras = periodoDia === "horas" || periodoDia === "por_horas";
+        var horasPedidas = porHoras ? Number(dadosDisp.horas || dadosDisp.horas_dispensa || 0) : 0;
+        var horaInicioPedida = porHoras ? (dadosDisp.hora_inicio || dadosDisp.hora_inicio_dispensa || null) : null;
 
         // percorre datas do periodo
         var cursor = new Date(inicioDisp + "T00:00:00");
@@ -464,7 +481,7 @@ var updateEstado = async function (req, res) {
         while (cursor <= limite) {
           var dataStr = formatarDataLocal(cursor);
           var previsto = await obterHorarioPrevisto(pedido.colaborador_id, dataStr);
-          var horasPrev = (previsto && previsto.horasPrevistas) ? Number(previsto.horasPrevistas) : 8;
+          var horasPrev = (previsto && previsto.horas) ? Number(previsto.horas) : 8;
           var entradaPrev = (previsto && previsto.entrada) ? previsto.entrada : "08:00";
           var saidaPrev = (previsto && previsto.saida) ? previsto.saida : "17:00";
 
@@ -475,7 +492,18 @@ var updateEstado = async function (req, res) {
             documento_justificacao: pedido.documento || null,
           };
 
-          if (meioDia) {
+          if (porHoras && horasPedidas > 0) {
+            // Dispensa por horas: credita so as horas dispensadas e completa o
+            // resto do horario como tratamento normal (a divida e justificada
+            // mais abaixo por justificarDispensa).
+            var horasDisp = Math.round(Math.min(horasPedidas, horasPrev) * 100) / 100;
+            var minInicio = horaParaMinutos(horaInicioPedida);
+            if (minInicio === null) minInicio = horaParaMinutos(entradaPrev);
+            if (minInicio === null) minInicio = 8 * 60;
+            campos.hora_entrada = minutosParaHora(minInicio);
+            campos.hora_saida = minutosParaHora(minInicio + horasDisp * 60);
+            campos.horas_trabalhadas = horasDisp;
+          } else if (meioDia) {
             // Meio-dia: insere horas da metade dispensada (para nao gerar desconto).
             var horasMeio = Math.round((horasPrev / 2) * 100) / 100;
             if (periodoDia === "manha") {
@@ -530,7 +558,9 @@ var updateEstado = async function (req, res) {
         }
 
         var justificadas = await justificarDispensa(pedido);
-        console.log("Dispensa aprovada: presencas marcadas como Dispensa" + (meioDia ? " (meio-dia)" : "") + ", banco justificado=" + justificadas);
+        console.log("Dispensa aprovada: presencas marcadas como Dispensa" +
+          (porHoras ? " (por horas: " + horasPedidas + "h)" : (meioDia ? " (meio-dia)" : "")) +
+          ", banco justificado=" + justificadas);
       } catch (dispErr) {
         console.log("Erro ao aplicar dispensa na assiduidade:", dispErr.message);
       }

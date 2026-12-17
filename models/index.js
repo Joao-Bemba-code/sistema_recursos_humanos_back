@@ -438,17 +438,19 @@ var syncDatabase = async () => {
         await sequelize.query("ALTER TABLE `registos_presenca` ADD COLUMN `hora_entrada_almoco` TIME NULL");
         console.log(" Coluna 'hora_entrada_almoco' adicionada!");
       }
-      // ENUM de estados: acrescenta 'Em_Curso' (dia a decorrer, ainda sem hora de saida)
+      // ENUM de estados: garante 'Em_Curso' (dia a decorrer) e 'Dispensa'
+      // (pedido de dispensa aprovado). Sem este passo a aprovacao falha em BD's
+      // antigas porque o valor nao existe no ENUM da coluna.
       var rEstado = await sequelize.query("SHOW COLUMNS FROM `registos_presenca` LIKE 'estado'");
       var linhasEstado = Array.isArray(rEstado[0]) ? rEstado[0] : rEstado;
       var tipoEstado = linhasEstado.length ? String(linhasEstado[0].Type || "") : "";
-      if (tipoEstado && tipoEstado.indexOf("Em_Curso") === -1) {
+      if (tipoEstado && (tipoEstado.indexOf("Em_Curso") === -1 || tipoEstado.indexOf("Dispensa") === -1)) {
         await sequelize.query(
           "ALTER TABLE `registos_presenca` MODIFY COLUMN `estado` " +
-          "ENUM('Presente','Ausente','Atrasado','Licenca','Ferias','Fim_semana','Em_Curso') " +
+          "ENUM('Presente','Ausente','Atrasado','Licenca','Ferias','Fim_semana','Em_Curso','Dispensa') " +
           "NULL DEFAULT 'Presente'"
         );
-        console.log(" ENUM 'estado' com 'Em_Curso' garantido!");
+        console.log(" ENUM 'estado' com 'Em_Curso' e 'Dispensa' garantido!");
       }
     } catch (alterErr) {
       console.log(" Aviso: problema ao adicionar colunas de justificacao:", alterErr.message);
