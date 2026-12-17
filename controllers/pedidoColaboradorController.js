@@ -1,7 +1,7 @@
 var { Op } = require("sequelize");
 var { PedidoColaborador, Colaborador, Utilizador, Perfil, Notificacao, RegistoPresenca, Credito } = require("../models");
 var notificacaoController = require("./notificacaoController");
-var { justificarDispensa } = require("../helpers/bancoHoras");
+var { justificarDispensa, obterHorarioPrevisto, formatarDataLocal } = require("../helpers/bancoHoras");
 var { avaliarElegibilidadeCredito } = require("../helpers/elegibilidadeCredito");
 var { guardarFicheiro, urlDoFicheiro, apagarFicheiroDeUrl, responderComFicheiro } = require("../helpers/ficheiros");
 var { obterIdsResponsaveis } = require("../helpers/responsaveisPedido");
@@ -446,16 +446,93 @@ var updateEstado = async function (req, res) {
       }
     }
 
-    // Dispensa aprovada: as horas em falta do periodo ficam justificadas
-    // automaticamente no banco (nao geram divida nem desconto).
+    // Dispensa aprovada: marca presenca como "Dispensa" no periodo e justifica
+    // horas em falta no banco. Suporta meio-dia (manha/tarde) inserindo horas.
     if (novoEstado === "aprovado" && pedido.tipo === "dispensa") {
       try {
-        var justificadas = await justificarDispensa(pedido);
-        if (justificadas > 0) {
-          console.log("Banco de horas: " + justificadas + " movimento(s) justificado(s) por dispensa");
+        var dadosDisp = dadosDoPedido(pedido);
+        var inicioDisp = formatarDataLocal(dadosDisp.data_inicio || dadosDisp.data);
+        var fimDisp = formatarDataLocal(dadosDisp.data_fim || inicioDisp);
+        if (!inicioDisp) inicioDisp = formatarDataLocal(new Date());
+        if (!fimDisp || fimDisp < inicioDisp) fimDisp = inicioDisp;
+        var periodoDia = String(dadosDisp.periodo_dia || dadosDisp.periodo || "dia_inteiro").toLowerCase();
+        var meioDia = periodoDia === "manha" || periodoDia === "tarde";
+
+        // percorre datas do periodo
+        var cursor = new Date(inicioDisp + "T00:00:00");
+        var limite = new Date(fimDisp + "T00:00:00");
+        while (cursor <= limite) {
+          var dataStr = formatarDataLocal(cursor);
+          var previsto = await obterHorarioPrevisto(pedido.colaborador_id, dataStr);
+          var horasPrev = (previsto && previsto.horasPrevistas) ? Number(previsto.horasPrevistas) : 8;
+          var entradaPrev = (previsto && previsto.entrada) ? previsto.entrada : "08:00";
+          var saidaPrev = (previsto && previsto.saida) ? previsto.saida : "17:00";
+
+          var campos = {
+            estado: "Dispensa",
+            justificado: true,
+            justificacao_observacoes: comentarioTexto || "Dispensa aprovada",
+            documento_justificacao: pedido.documento || null,
+          };
+
+          if (meioDia) {
+            // Meio-dia: insere horas da metade dispensada (para nao gerar desconto).
+            var horasMeio = Math.round((horasPrev / 2) * 100) / 100;
+            if (periodoDia === "manha") {
+              // dispensado de manha -> regista entrada/saida da manha como horas cumpridas por dispensa
+              campos.hora_entrada = entradaPrev;
+              // calcula fim da manha
+              var partsE = String(entradaPrev).split(":");
+              var minE = (parseInt(partsE[0],10)||0)*60 + (parseInt(partsE[1],10)||0);
+              var minFim = minE + Math.round(horasMeio * 60);
+              var hh = String(Math.floor(minFim/60)).padStart(2,'0');
+              var mm = String(minFim%60).padStart(2,'0');
+              campos.hora_saida = hh + ":" + mm;
+              campos.horas_trabalhadas = horasMeio;
+            } else {
+              // dispensado de tarde -> regista a tarde como horas cumpridas por dispensa
+              var partsS = String(saidaPrev).split(":");
+              var minS = (parseInt(partsS[0],10)||0)*60 + (parseInt(partsS[1],10)||0);
+              var minIni = minS - Math.round(horasMeio * 60);
+              var hh2 = String(Math.floor(minIni/60)).padStart(2,'0');
+              var mm2 = String(minIni%60).padStart(2,'0');
+              campos.hora_entrada = hh2 + ":" + mm2;
+              campos.hora_saida = saidaPrev;
+              campos.horas_trabalhadas = horasMeio;
+            }
+          } else {
+            // Dia inteiro: insere horas previstas completas
+            campos.hora_entrada = entradaPrev;
+            campos.hora_saida = saidaPrev;
+            campos.horas_trabalhadas = Math.round(horasPrev * 100) / 100;
+          }
+
+          var reg = await RegistoPresenca.findOne({ where: { colaborador_id: pedido.colaborador_id, data: dataStr } });
+          if (reg) {
+            // Nao apaga picagens biometricas reais: so preenche horas se faltarem
+            var update = Object.assign({}, campos);
+            if (reg.hora_entrada && reg.hora_saida) {
+              delete update.hora_entrada;
+              delete update.hora_saida;
+              delete update.horas_trabalhadas;
+            }
+            await reg.update(update);
+          } else {
+            await RegistoPresenca.create(Object.assign({
+              organizacao_id: pedido.organizacao_id,
+              colaborador_id: pedido.colaborador_id,
+              data: dataStr,
+              metodo: "Manual",
+            }, campos));
+          }
+
+          cursor.setDate(cursor.getDate() + 1);
         }
-      } catch (bancoErr) {
-        console.log("Erro ao justificar banco de horas via pedido:", bancoErr.message);
+
+        var justificadas = await justificarDispensa(pedido);
+        console.log("Dispensa aprovada: presencas marcadas como Dispensa" + (meioDia ? " (meio-dia)" : "") + ", banco justificado=" + justificadas);
+      } catch (dispErr) {
+        console.log("Erro ao aplicar dispensa na assiduidade:", dispErr.message);
       }
     }
 
