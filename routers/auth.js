@@ -8,7 +8,8 @@ var { authValidation } = require("../validators");
 // Limite anti-forca-bruta nos logins publicos.
 var limiteLogin = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 10,
+  limit: 30,
+  skipSuccessfulRequests: true,
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { error: "Demasiadas tentativas. Tente novamente mais tarde." },
