@@ -36,6 +36,8 @@ var { Conversa, ConversaParticipante, Mensagem } = require("./Chat");
 var { Chamada, ChamadaSinal } = require("./Chamada");
 var LogAuditoria = require("./LogAuditoria");
 var PedidoDemonstracao = require("./PedidoDemonstracao");
+var Plano = require("./Plano");
+var Subscricao = require("./Subscricao");
 
 // Organizacao -> Utilizadores
 Organizacao.hasMany(Utilizador, { foreignKey: "organizacao_id", as: "utilizadores" });
@@ -315,6 +317,14 @@ ComunicacaoAnexo.belongsTo(Aviso, { foreignKey: "comunicado_id", as: "comunicado
 // LogAuditoria -> Utilizador
 Utilizador.hasMany(LogAuditoria, { foreignKey: "utilizador_id", as: "logs" });
 LogAuditoria.belongsTo(Utilizador, { foreignKey: "utilizador_id", as: "utilizador" });
+
+// Planos e subscricoes (sem FKs a nivel de BD para compatibilidade com TiDB).
+Organizacao.hasMany(Subscricao, { foreignKey: "organizacao_id", as: "subscricoes", constraints: false });
+Subscricao.belongsTo(Organizacao, { foreignKey: "organizacao_id", as: "organizacao", constraints: false });
+Plano.hasMany(Subscricao, { foreignKey: "plano_id", as: "subscricoes", constraints: false });
+Subscricao.belongsTo(Plano, { foreignKey: "plano_id", as: "plano", constraints: false });
+PedidoDemonstracao.hasMany(Subscricao, { foreignKey: "pedido_demonstracao_id", as: "subscricoes", constraints: false });
+Subscricao.belongsTo(PedidoDemonstracao, { foreignKey: "pedido_demonstracao_id", as: "pedido_demonstracao", constraints: false });
 
 // ==================== TAREFAS (gestao de tarefas) ====================
 // Sem FKs a nivel de BD para compatibilidade com TiDB.
@@ -805,4 +815,6 @@ module.exports = {
   ChamadaSinal,
   LogAuditoria,
   PedidoDemonstracao,
+  Plano,
+  Subscricao,
 };

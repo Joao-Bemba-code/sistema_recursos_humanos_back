@@ -1,5 +1,5 @@
 var { Op } = require("sequelize");
-var { Utilizador, Perfil, Organizacao, Colaborador } = require("../models");
+var { sequelize, Utilizador, Perfil, Organizacao, Colaborador, Subscricao, Plano } = require("../models");
 
 var montarPerfis = function (utilizador) {
   var lista = [];
@@ -11,6 +11,25 @@ var montarPerfis = function (utilizador) {
 };
 
 var ORG_INEXISTENTE = "00000000-0000-0000-0000-000000000000";
+
+// Limite de utilizadores do plano activo da organizacao (se existir).
+// Devolve a mensagem de erro quando o limite foi atingido, ou null.
+var verificarLimitePlano = async function (organizacaoId, transaction) {
+  if (!organizacaoId) return null;
+  var extra = transaction ? { transaction: transaction } : {};
+  var sub = await Subscricao.findOne(Object.assign({
+    where: { organizacao_id: organizacaoId, estado: "Activa" },
+    order: [["data_fim", "DESC"]],
+    include: [{ model: Plano, as: "plano" }],
+  }, extra));
+  var max = sub && sub.plano ? parseInt(sub.plano.max_utilizadores, 10) : 0;
+  if (!max || max < 1) return null;
+  var total = await Utilizador.count(Object.assign({ where: { organizacao_id: organizacaoId, super_admin: false } }, extra));
+  if (total >= max) {
+    return "Limite de " + max + " utilizador(es) do plano '" + (sub.plano.nome || "actual") + "' atingido. Active um plano superior para adicionar mais contas.";
+  }
+  return null;
+};
 
 // Super-admin da plataforma pode gerir qualquer conta; os restantes so contas
 // da propria organizacao. Sem organizacao na sessao nao encontra nada.
@@ -223,6 +242,7 @@ var getById = async function (req, res) {
 };
 
 var create = async function (req, res) {
+  var transacao = null;
   try {
     var { nome_completo, email, username, password, telefone, perfil_id, perfil_ids, activo, colaborador_id } = req.body;
 
@@ -292,6 +312,20 @@ var create = async function (req, res) {
     var perfilPrincipal = perfisSelecionados.length > 0 ? perfisSelecionados[0] : null;
     var perfisExtras = perfisSelecionados.slice(1);
 
+    // Bloqueia a organizacao durante a verificacao do limite do plano e a
+    // criacao da conta, para dois pedidos em simultaneo nao ultrapassarem o limite.
+    if (req.organizacao_id && !(req.utilizador && req.utilizador.super_admin)) {
+      transacao = await sequelize.transaction();
+      await Organizacao.findByPk(req.organizacao_id, { transaction: transacao, lock: transacao.LOCK.UPDATE });
+      var erroLimite = await verificarLimitePlano(req.organizacao_id, transacao);
+      if (erroLimite) {
+        await transacao.rollback();
+        transacao = null;
+        return res.status(403).json({ error: erroLimite });
+      }
+    }
+    var opcoesTx = transacao ? { transaction: transacao } : {};
+
     var novoUtilizador = await Utilizador.create({
       nome_completo: nome_completo,
       email: email.toLowerCase(),
@@ -302,10 +336,10 @@ var create = async function (req, res) {
       organizacao_id: req.organizacao_id,
       activo: activo !== undefined ? activo : true,
       must_change_password: true,
-    });
+    }, opcoesTx);
 
     if (perfisExtras.length > 0) {
-      await novoUtilizador.setPerfis_extra(perfisExtras);
+      await novoUtilizador.setPerfis_extra(perfisExtras, opcoesTx);
     }
 
     if (colaborador_id) {
@@ -314,8 +348,13 @@ var create = async function (req, res) {
         whereColab.organizacao_id = req.organizacao_id || ORG_INEXISTENTE;
       }
       // Garante que o colaborador nao fica ligado a outra conta, e liga a esta.
-      await Colaborador.update({ utilizador_id: null }, { where: whereColab });
-      await Colaborador.update({ utilizador_id: novoUtilizador.id }, { where: whereColab });
+      await Colaborador.update({ utilizador_id: null }, { where: whereColab, ...(transacao ? { transaction: transacao } : {}) });
+      await Colaborador.update({ utilizador_id: novoUtilizador.id }, { where: whereColab, ...(transacao ? { transaction: transacao } : {}) });
+    }
+
+    if (transacao) {
+      await transacao.commit();
+      transacao = null;
     }
 
     var completo = await Utilizador.findByPk(novoUtilizador.id, {
@@ -328,6 +367,7 @@ var create = async function (req, res) {
       dados: completo,
     });
   } catch (e) {
+    if (transacao) await transacao.rollback().catch(function () {});
     console.log("Erro ao criar utilizador:", e.message);
     return res.status(500).json({ error: "Erro interno do servidor" });
   }

@@ -16,7 +16,7 @@ var PedidoDemonstracao = sequelize.define("PedidoDemonstracao", {
   mensagem: { type: DataTypes.TEXT, allowNull: false },
   consentimento: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   estado: {
-    type: DataTypes.ENUM("Novo", "Contactado", "Fechado"),
+    type: DataTypes.ENUM("Novo", "Contactado", "Fechado", "Convertido"),
     defaultValue: "Novo",
   },
   origem: { type: DataTypes.STRING(100), allowNull: true },

@@ -1604,6 +1604,155 @@ var migrations = async function () {
       ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
     );
     console.log(" Tabela 'pedidos_demonstracao' garantida!");
+    // Bases ja criadas precisam de aceitar o estado "Convertido".
+    await alterarColuna(
+      "pedidos_demonstracao",
+      "estado",
+      "ENUM('Novo','Contactado','Fechado','Convertido') NOT NULL DEFAULT 'Novo'"
+    );
+
+    // ==================== PLANOS E SUBSCRICOES ====================
+    // Planos comerciais (preco em Kz) e subscricoes das organizacoes.
+    // O plano "Teste" de 7 dias e usado ao converter pedidos de demonstracao.
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `planos` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`nome` VARCHAR(120) NOT NULL, " +
+      "`subtitulo` VARCHAR(150) NULL, " +
+      "`descricao` TEXT NULL, " +
+      "`preco_mensal` DECIMAL(12,2) NOT NULL DEFAULT 0, " +
+      "`duracao_dias` INT NOT NULL DEFAULT 30, " +
+      "`max_utilizadores` INT NULL, " +
+      "`modulos` JSON NULL, " +
+      "`funcionalidades` JSON NULL, " +
+      "`destaque` TINYINT(1) NOT NULL DEFAULT 0, " +
+      "`activo` TINYINT(1) NOT NULL DEFAULT 1, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `planos_activo_idx` (`activo`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'planos' garantida!");
+
+    // Colunas novas em bases ja existentes (subtitulo, funcionalidades, destaque).
+    try {
+      var colsPlanos = await sequelize.query("SHOW COLUMNS FROM `planos`");
+      var linhasPlanos = Array.isArray(colsPlanos[0]) ? colsPlanos[0] : colsPlanos;
+      var nomesPlanos = linhasPlanos.map(function (c) { return c.Field; });
+      if (nomesPlanos.indexOf("subtitulo") === -1) {
+        await sequelize.query("ALTER TABLE `planos` ADD COLUMN `subtitulo` VARCHAR(150) NULL");
+      }
+      if (nomesPlanos.indexOf("funcionalidades") === -1) {
+        await sequelize.query("ALTER TABLE `planos` ADD COLUMN `funcionalidades` JSON NULL");
+      }
+      if (nomesPlanos.indexOf("destaque") === -1) {
+        await sequelize.query("ALTER TABLE `planos` ADD COLUMN `destaque` TINYINT(1) NOT NULL DEFAULT 0");
+      }
+    } catch (ePlanos) {
+      console.log(" Aviso: colunas novas de planos:", ePlanos.message);
+    }
+
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `subscricoes` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NOT NULL, " +
+      "`plano_id` CHAR(36) NULL, " +
+      "`pedido_demonstracao_id` CHAR(36) NULL, " +
+      "`tipo` ENUM('Teste','Pago') NOT NULL DEFAULT 'Teste', " +
+      "`data_inicio` DATE NOT NULL, " +
+      "`data_fim` DATE NOT NULL, " +
+      "`estado` ENUM('Activa','Expirada','Cancelada') NOT NULL DEFAULT 'Activa', " +
+      "`observacoes` TEXT NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `subscricoes_org_idx` (`organizacao_id`, `estado`), " +
+      "KEY `subscricoes_pedido_idx` (`pedido_demonstracao_id`), " +
+      "KEY `subscricoes_fim_idx` (`data_fim`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'subscricoes' garantida!");
+
+    // Planos iniciais (idempotente). Hostinger corre migracoes no deploy.
+    var agora = new Date().toISOString().slice(0, 19).replace("T", " ");
+    var planosIniciais = [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        nome: "Teste (7 dias)",
+        subtitulo: "Conta de demonstração",
+        descricao: "Conta de demonstração com 7 dias de uso.",
+        preco: 0, duracao: 7, max: 5,
+        funcionalidades: ["Conta de demonstração com 7 dias de uso"],
+        destaque: 0,
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        nome: "Essencial",
+        subtitulo: "Para equipas pequenas",
+        descricao: "Organize o essencial e dê à equipa uma forma mais simples de tratar dos pedidos.",
+        preco: 30000, duracao: 30, max: 15,
+        funcionalidades: ["Área do colaborador", "Pedidos e aprovações", "Férias e documentos", "Relatórios essenciais"],
+        destaque: 0,
+      },
+      {
+        id: "33333333-3333-4333-8333-333333333333",
+        nome: "Profissional",
+        subtitulo: "Para equipas em crescimento",
+        descricao: "Mais controlo sobre as rotinas de RH, com os módulos reunidos numa experiência completa.",
+        preco: 100000, duracao: 30, max: 50,
+        funcionalidades: ["Todos os módulos", "Assiduidade e banco de horas", "Formação e desempenho", "Acompanhamento e suporte"],
+        destaque: 1,
+      },
+      {
+        id: "44444444-4444-4444-8444-444444444444",
+        nome: "Empresa",
+        subtitulo: "Para operações complexas",
+        descricao: "Uma solução ajustada a várias organizações, equipas e necessidades de integração.",
+        preco: 200000, duracao: 30, max: null,
+        funcionalidades: ["Várias organizações", "Integração biométrica", "Configuração acompanhada", "Acompanhamento dedicado"],
+        destaque: 0,
+      },
+    ];
+
+    // So cria os planos que ainda nao existem: alteracoes feitas no painel de
+    // suporte nunca sao substituidas pelo arranque do servidor.
+    for (var i = 0; i < planosIniciais.length; i++) {
+      var p = planosIniciais[i];
+      await sequelize.query(
+        "INSERT IGNORE INTO `planos` (`id`,`nome`,`subtitulo`,`descricao`,`preco_mensal`,`duracao_dias`,`max_utilizadores`,`modulos`,`funcionalidades`,`destaque`,`activo`,`createdAt`,`updatedAt`) " +
+        "VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)",
+        { replacements: [p.id, p.nome, p.subtitulo, p.descricao, p.preco, p.duracao, p.max, null, JSON.stringify(p.funcionalidades), p.destaque, agora, agora] }
+      );
+    }
+
+    // Actualiza uma unica vez os planos antigos que ainda tinham os valores
+    // iniciais (Basico 15.000 / Profissional 45.000 / Empresa 120.000).
+    var planosLegados = [
+      { id: "22222222-2222-4222-8222-222222222222", nomeAntigo: "Basico", precoAntigo: 15000, novo: planosIniciais[1] },
+      { id: "33333333-3333-4333-8333-333333333333", nomeAntigo: "Profissional", precoAntigo: 45000, novo: planosIniciais[2] },
+      { id: "44444444-4444-4444-8444-444444444444", nomeAntigo: "Empresa", precoAntigo: 120000, novo: planosIniciais[3] },
+    ];
+    for (var j = 0; j < planosLegados.length; j++) {
+      var leg = planosLegados[j];
+      await sequelize.query(
+        "UPDATE `planos` SET `nome`=?, `subtitulo`=?, `descricao`=?, `preco_mensal`=?, `max_utilizadores`=?, `funcionalidades`=?, `destaque`=? " +
+        "WHERE `id`=? AND `nome`=? AND `preco_mensal`=?",
+        { replacements: [leg.novo.nome, leg.novo.subtitulo, leg.novo.descricao, leg.novo.preco, leg.novo.max, JSON.stringify(leg.novo.funcionalidades), leg.novo.destaque, leg.id, leg.nomeAntigo, leg.precoAntigo] }
+      );
+    }
+    // Preenche os campos novos nos planos iniciais que ainda estejam vazios.
+    for (var k = 0; k < planosIniciais.length; k++) {
+      var q = planosIniciais[k];
+      await sequelize.query(
+        "UPDATE `planos` SET `funcionalidades`=?, `subtitulo`=COALESCE(`subtitulo`, ?) WHERE `id`=? AND `funcionalidades` IS NULL",
+        { replacements: [JSON.stringify(q.funcionalidades), q.subtitulo, q.id] }
+      );
+    }
+    console.log(" Planos iniciais garantidos!");
+
+    // Coluna de ligacao entre pedido de demonstracao e subscricao ja existe
+    // em subscricoes; nada a adicionar em pedidos_demonstracao.
 
     console.log(" Migracoes concluidas com sucesso!");
   } catch (e) {
