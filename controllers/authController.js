@@ -1,8 +1,32 @@
 var jwt = require("jsonwebtoken");
-var { Utilizador, Perfil, Organizacao, Colaborador } = require("../models");
+var { Utilizador, Perfil, Organizacao, Colaborador, Subscricao } = require("../models");
 var { prepararUtilizador, fundirPermissoes, normalizarPermissoesSistema } = require("../protect/rbac");
+var { modulosDoPlano } = require("../protect/planoModulos");
 
 var SENHA_PADRAO = "colaborador123";
+
+// Contas criadas a partir de demonstracoes tem uma subscricao de Teste.
+// Quando a data fim passa, a conta fica bloqueada ate o suporte a reactivar.
+// O teste e ignorado se a tabela ainda nao existir (bases antigas).
+var testeExpirado = async function (utilizador) {
+  if (!utilizador || !utilizador.organizacao_id || utilizador.super_admin) return false;
+  try {
+    var sub = await Subscricao.findOne({
+      where: { organizacao_id: utilizador.organizacao_id, tipo: "Teste", estado: "Activa" },
+      order: [["data_fim", "DESC"]],
+    });
+    if (!sub) return false;
+    var hoje = new Date();
+    hoje.setHours(0, 0, 0, 0);
+    if (new Date(sub.data_fim) < hoje) {
+      await sub.update({ estado: "Expirada" });
+      return true;
+    }
+  } catch (e) {
+    return false;
+  }
+  return false;
+};
 
 // O login precisa de perfil, perfis extra e organizacao. Em bases migradas ou
 // restauradas pode faltar alguma dessas tabelas/relacoes; nesse caso a consulta
@@ -112,6 +136,12 @@ var serializarUtilizador = async function (utilizador) {
   // Conta de plataforma (sem organizacao) - o frontend decide o painel por aqui.
   json.super_admin = !!utilizador.super_admin;
   json.organizacao_id = utilizador.organizacao_id || null;
+  // Modulos do plano activo da organizacao. null = sem restricao (todos).
+  if (!utilizador.super_admin && utilizador.organizacao_id) {
+    json.modulos_plano = await modulosDoPlano(utilizador.organizacao_id);
+  } else {
+    json.modulos_plano = null;
+  }
 
   // O frontend usa utilizador.colaborador para filtrar as tarefas proprias.
   var colaborador = await Colaborador.findOne({
@@ -194,6 +224,13 @@ var login = async function (req, res) {
 
     if (utilizador.organizacao && utilizador.organizacao.activo === false) {
       return res.status(403).json({ error: "Organização desactivada. Contacte o suporte." });
+    }
+
+    if (await testeExpirado(utilizador)) {
+      return res.status(403).json({
+        error: "O período de teste terminou. Contacte o suporte para reactivar a conta.",
+        teste_expirado: true,
+      });
     }
 
     var passwordValida = await utilizador.verificarPassword(password);

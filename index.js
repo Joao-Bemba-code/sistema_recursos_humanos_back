@@ -17,6 +17,7 @@ var path = require("path");
 var { sanitizeBody } = require("./middlewars/sanitizer");
 var errorHandler = require("./middlewars/errorHandler");
 var { authenticate, authenticateFlexivel } = require("./protect/auth");
+var { exigirModuloPlano } = require("./protect/planoModulos");
 
 var authRoutes = require("./routers/auth");
 var userRoutes = require("./routers/users");
@@ -55,6 +56,9 @@ var atividadeRoutes = require("./routers/atividade");
 var mapaAssiduidadeRoutes = require("./routers/mapaAssiduidade");
 var documentoRoutes = require("./routers/documentos");
 var publicoRoutes = require("./routers/publico");
+var auditoria = require("./middlewars/auditoria");
+var auditoriaRoutes = require("./routers/auditoria");
+var planoRoutes = require("./routers/planos");
 
 // CORREÇÃO: Importação protegida do módulo seed para evitar o crash MODULE_NOT_FOUND
 var seed = null;
@@ -65,7 +69,7 @@ try {
 }
 
 var migrations = require("./migrations");
-var { sequelize, syncDatabase } = require("./models");
+var { sequelize, syncDatabase, Ficheiro } = require("./models");
 
 process.on("unhandledRejection", function (err) {
   console.log("Unhandled rejection:", err.message);
@@ -120,6 +124,10 @@ app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 // Sanitizacao
 app.use(sanitizeBody);
 
+// Auditoria: regista automaticamente todas as escritas (quem, o quê, quando e IP).
+// E instalado antes das rotas para capturar tambem pedidos que falhem.
+app.use(auditoria.middleware);
+
 // Logging: nunca escrever tokens de autenticacao nos logs.
 morgan.token("safe-url", function (req) {
   return String(req.originalUrl || req.url || "").replace(/([?&]token=)[^&]*/gi, "$1[REDACTADO]");
@@ -127,7 +135,31 @@ morgan.token("safe-url", function (req) {
 app.use(morgan(":method :safe-url :status :response-time ms"));
 
 // Uploads legados em disco: exigem autenticacao (header ou ?token= para <img>/<a>).
-app.use("/uploads", authenticateFlexivel, express.static(path.join(__dirname, "uploads"), {
+// Alem disso, cada ficheiro so pode ser lido pelo super-admin da plataforma ou
+// por utilizadores da organizacao dona do ficheiro (isolamento entre orgs).
+app.use("/uploads", authenticateFlexivel, async function (req, res, next) {
+  try {
+    var caminhoRelativo = String(req.path || "").split("?")[0];
+    try { caminhoRelativo = decodeURIComponent(caminhoRelativo); } catch (e) { /* manter */ }
+    var url = "/uploads" + caminhoRelativo;
+    var registo = await Ficheiro.findOne({ where: { url: url } });
+    if (!registo) registo = await Ficheiro.findOne({ where: { caminho_antigo: url } });
+    if (registo) {
+      var utilizador = req.utilizador;
+      if (!utilizador) {
+        return res.status(401).json({ error: "Autenticação necessária" });
+      }
+      var dono = registo.organizacao_id ? String(registo.organizacao_id) : null;
+      var permitido = utilizador.super_admin === true || (!!dono && String(utilizador.organizacao_id) === dono);
+      if (!permitido) {
+        return res.status(403).json({ error: "Sem permissão para aceder a este ficheiro" });
+      }
+    }
+  } catch (e) {
+    // Falha ao consultar o registo: nao bloquear ficheiros antigos sem registo.
+  }
+  return next();
+}, express.static(path.join(__dirname, "uploads"), {
   dotfiles: "deny",
   index: false,
   setHeaders: function (res) {
@@ -160,44 +192,46 @@ app.use("/auth", authRoutes);
 app.use("/api/publico", publicoRoutes);
 
 // Rotas protegidas
-app.use("/api/users", authenticate, userRoutes);
-app.use("/api/perfis", authenticate, perfilRoutes);
+app.use("/api/users", authenticate, exigirModuloPlano("utilizadores"), userRoutes);
+app.use("/api/perfis", authenticate, exigirModuloPlano("utilizadores"), perfilRoutes);
 // A autenticacao da plataforma e feita dentro do proprio router, porque o
 // login (/api/plataforma/login) tem de ser publico.
 app.use("/api/plataforma", plataformaRoutes);
-app.use("/api/organizacoes", authenticate, organizacaoRoutes);
-app.use("/api/colaboradores", authenticate, colaboradorRoutes);
-app.use("/api/departamentos", authenticate, departamentoRoutes);
-app.use("/api/seccoes", authenticate, seccaoRoutes);
-app.use("/api/unidades", authenticate, unidadeRoutes);
-app.use("/api/contratos", authenticate, contratoRoutes);
+app.use("/api/auditoria", auditoriaRoutes);
+app.use("/api/planos", planoRoutes);
+app.use("/api/organizacoes", authenticate, exigirModuloPlano("configuracoes"), organizacaoRoutes);
+app.use("/api/colaboradores", authenticate, exigirModuloPlano("colaboradores"), colaboradorRoutes);
+app.use("/api/departamentos", authenticate, exigirModuloPlano("departamentos"), departamentoRoutes);
+app.use("/api/seccoes", authenticate, exigirModuloPlano("departamentos"), seccaoRoutes);
+app.use("/api/unidades", authenticate, exigirModuloPlano("departamentos"), unidadeRoutes);
+app.use("/api/contratos", authenticate, exigirModuloPlano("contratos"), contratoRoutes);
 app.use("/api/upload", uploadRoutes);
-app.use("/api/ferias", authenticate, feriasRoutes);
-app.use("/api/assiduidade", authenticate, assiduidadeRoutes);
+app.use("/api/ferias", authenticate, exigirModuloPlano("ferias"), feriasRoutes);
+app.use("/api/assiduidade", authenticate, exigirModuloPlano("assiduidade"), assiduidadeRoutes);
 app.use("/api/banco-horas", authenticate, bancoHorasRoutes);
-app.use("/api/formacao", authenticate, formacaoRoutes);
-app.use("/api/avaliacao", authenticate, avaliacaoRoutes);
-app.use("/api/folha-salarial", authenticate, folhaSalarialRoutes);
+app.use("/api/formacao", authenticate, exigirModuloPlano("formacao"), formacaoRoutes);
+app.use("/api/avaliacao", authenticate, exigirModuloPlano("avaliacao"), avaliacaoRoutes);
+app.use("/api/folha-salarial", authenticate, exigirModuloPlano("folha_salarial"), folhaSalarialRoutes);
 app.use("/api/notificacoes", authenticate, notificacaoRoutes);
-app.use("/api/pedidos", authenticate, pedidoRoutes);
-app.use("/api/portal", authenticate, portalRoutes);
-app.use("/api/faltas", authenticate, faltasRoutes);
+app.use("/api/pedidos", authenticate, exigirModuloPlano("pedidos"), pedidoRoutes);
+app.use("/api/portal", authenticate, exigirModuloPlano("portal"), portalRoutes);
+app.use("/api/faltas", authenticate, exigirModuloPlano("faltas"), faltasRoutes);
 app.use("/api/pdf", authenticate, pdfRoutes);
 app.use("/api/excel", authenticate, excelRoutes);
-app.use("/api/ocorrencias", authenticate, ocorrenciaRoutes);
-app.use("/api/processos-disciplinares", authenticate, processosDisciplinaresRoutes);
-app.use("/api/comunicados", authenticate, comunicacaoRoutes);
+app.use("/api/ocorrencias", authenticate, exigirModuloPlano("advertencias"), ocorrenciaRoutes);
+app.use("/api/processos-disciplinares", authenticate, exigirModuloPlano("processos_disciplinares"), processosDisciplinaresRoutes);
+app.use("/api/comunicados", authenticate, exigirModuloPlano("comunicados"), comunicacaoRoutes);
 app.use("/api/creditos", authenticate, creditoRoutes);
 app.use("/api/biometro", biometroRoutes);
 app.use("/api/feriados", authenticate, feriadoRoutes);
-app.use("/api/escalas", authenticate, escalaRoutes);
+app.use("/api/escalas", authenticate, exigirModuloPlano("assiduidade"), escalaRoutes);
 app.use("/api/ficheiros", ficheiroRoutes);
-app.use("/api/tarefas", authenticate, tarefaRoutes);
+app.use("/api/tarefas", authenticate, exigirModuloPlano("tarefas"), tarefaRoutes);
 app.use("/api/chat", authenticate, chatRoutes);
 app.use("/api/chat/chamadas", authenticate, require("./routers/chamadas"));
 app.use("/api/atividades", authenticate, atividadeRoutes);
-app.use("/api/documentos", authenticate, documentoRoutes);
-app.use("/api/mapa-assiduidade", authenticate, mapaAssiduidadeRoutes);
+app.use("/api/documentos", authenticate, exigirModuloPlano("documentos_colaborador"), documentoRoutes);
+app.use("/api/mapa-assiduidade", authenticate, exigirModuloPlano("assiduidade"), mapaAssiduidadeRoutes);
 
 // Health check
 app.get("/health", function (req, res) {

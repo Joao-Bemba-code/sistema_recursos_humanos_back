@@ -12,6 +12,7 @@ var limiteDemonstracao = rateLimit({
   message: { error: "Demasiados pedidos. Tente novamente mais tarde." },
 });
 
+router.get("/planos", controller.listarPlanos);
 router.post("/demonstracao", limiteDemonstracao, controller.criarPedidoDemonstracao);
 
 module.exports = router;

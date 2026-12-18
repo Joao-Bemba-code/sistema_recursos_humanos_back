@@ -41,6 +41,7 @@
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.12.1",
     "mysql2": "^3.26.4",
+    "nodemailer": "^7.0.13",
     "pdfkit": "^0.19.1",
     "sequelize": "^6.37.8",
     "streamifier": "^0.1.1",
