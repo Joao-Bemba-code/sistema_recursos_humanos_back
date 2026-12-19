@@ -190,10 +190,12 @@ var valorExtenso = function (valor, moedaSingular, moedaPlural) {
 var sanitizarHtml = function (valor) {
   if (valor === undefined || valor === null) return "";
   return String(valor)
-    .replace(/<\s*(script|iframe|object|embed|form|input|button)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
-    .replace(/<\s*(script|iframe|object|embed|form|input|button)[^>]*\/?>/gi, "")
+    .replace(/<\s*(script|iframe|object|embed|form|input|button|meta|link|base)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
+    .replace(/<\s*(script|iframe|object|embed|form|input|button|meta|link|base)[^>]*\/?>/gi, "")
     .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/javascript\s*:/gi, "")
+    .replace(/\s(srcdoc|formaction)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(?:javascript|vbscript)\s*:/gi, "")
+    .replace(/\bdata\s*:\s*text\/html/gi, "")
     // O editor mostra os ficheiros locais com o token de sessao no endereco
     // (necessario para <img> autenticado). Guardamos sempre o caminho relativo
     // para nao gravar tokens no modelo; a emissao volta a autenticar/inlinar.

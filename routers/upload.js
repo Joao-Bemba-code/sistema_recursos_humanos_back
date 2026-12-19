@@ -35,9 +35,10 @@ router.post("/", authenticate, async function (req, res) {
     });
   } catch (e) {
     var limite = /demasiado grande/i.test(e.message);
+    var status = e.status || (limite ? 413 : 500);
     console.log("Erro no upload:", e.message);
-    return res.status(limite ? 413 : 500).json({
-      error: limite ? e.message : "Erro ao carregar ficheiro: " + e.message,
+    return res.status(status).json({
+      error: status === 500 ? "Erro ao carregar ficheiro." : e.message,
     });
   }
 });

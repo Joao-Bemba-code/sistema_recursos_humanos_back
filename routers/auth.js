@@ -6,9 +6,10 @@ var { authenticate } = require("../protect/auth");
 var { authValidation } = require("../validators");
 
 // Limite anti-forca-bruta nos logins publicos.
+// 10 tentativas falhadas por IP em 15 minutos; um login valido nao conta.
 var limiteLogin = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 30,
+  limit: 10,
   skipSuccessfulRequests: true,
   standardHeaders: "draft-7",
   legacyHeaders: false,

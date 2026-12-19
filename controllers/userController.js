@@ -1,4 +1,5 @@
 var { Op } = require("sequelize");
+var { validarForcaSenha } = require("../helpers/password");
 var { sequelize, Utilizador, Perfil, Organizacao, Colaborador, Subscricao, Plano } = require("../models");
 
 var montarPerfis = function (utilizador) {
@@ -248,6 +249,11 @@ var create = async function (req, res) {
 
     if (!nome_completo || !email || !username || !password) {
       return res.status(400).json({ error: "Campos obrigatórios: nome_completo, email, username, password" });
+    }
+
+    var erroSenha = validarForcaSenha(password);
+    if (erroSenha) {
+      return res.status(400).json({ error: erroSenha });
     }
 
     var existente = await Utilizador.findOne({ where: { email: email.toLowerCase() } });
@@ -533,8 +539,9 @@ var changePassword = async function (req, res) {
       return res.status(400).json({ error: "Senha actual e nova senha sao obrigatorias" });
     }
 
-    if (new_password.length < 6) {
-      return res.status(400).json({ error: "A nova senha deve ter pelo menos 6 caracteres" });
+    var erroSenha = validarForcaSenha(new_password);
+    if (erroSenha) {
+      return res.status(400).json({ error: erroSenha });
     }
 
     var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id) });

@@ -173,6 +173,7 @@ var migrations = async function () {
     // Garantir colunas do rbac nos utilizadores
     await adicionarColuna("utilizadores", "perfil_id", "CHAR(36) NULL");
     await adicionarColuna("utilizadores", "must_change_password", "BOOLEAN NOT NULL DEFAULT false");
+    await adicionarColuna("utilizadores", "bloqueado_ate", "DATETIME NULL");
     await adicionarColuna("utilizadores", "activo", "BOOLEAN NOT NULL DEFAULT true");
     // Multi-organizacao: a conta de plataforma nao pertence a nenhuma org.
     await adicionarColuna("utilizadores", "organizacao_id", "CHAR(36) NULL");

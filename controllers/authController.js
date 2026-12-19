@@ -3,7 +3,12 @@ var { Utilizador, Perfil, Organizacao, Colaborador, Subscricao } = require("../m
 var { prepararUtilizador, fundirPermissoes, normalizarPermissoesSistema } = require("../protect/rbac");
 var { modulosDoPlano } = require("../protect/planoModulos");
 
-var SENHA_PADRAO = "colaborador123";
+var { validarForcaSenha } = require("../helpers/password");
+
+// Tentativas falhadas seguidas antes de um bloqueio TEMPORARIO. O bloqueio
+// permanente fica reservado ao administrador (campo "bloqueado").
+var MAX_TENTATIVAS = 5;
+var MINUTOS_BLOQUEIO = 15;
 
 // Contas criadas a partir de demonstracoes tem uma subscricao de Teste.
 // Quando a data fim passa, a conta fica bloqueada ate o suporte a reactivar.
@@ -66,6 +71,23 @@ var encontrarUtilizadorLogin = async function (where) {
   throw ultimoErro || new Error("Não foi possível consultar a base de dados");
 };
 
+// Conta uma tentativa falhada. Ao chegar ao limite, bloqueia so por alguns
+// minutos, para que ninguem consiga bloquear a conta de outra pessoa para sempre.
+var registarTentativaFalhada = async function (utilizador) {
+  var tentativas = (Number(utilizador.tentativas_login) || 0) + 1;
+  var dados = { tentativas_login: tentativas };
+  if (tentativas >= MAX_TENTATIVAS) {
+    dados.tentativas_login = 0;
+    dados.bloqueado_ate = new Date(Date.now() + MINUTOS_BLOQUEIO * 60 * 1000);
+  }
+  await atualizarDadosLogin(utilizador, dados);
+};
+
+var bloqueadoAgora = function (utilizador) {
+  if (!utilizador || !utilizador.bloqueado_ate) return false;
+  return new Date(utilizador.bloqueado_ate).getTime() > Date.now();
+};
+
 var atualizarDadosLogin = async function (utilizador, dados) {
   try {
     await utilizador.update(dados);
@@ -84,14 +106,6 @@ var generateToken = function (utilizador) {
     },
     process.env.SECRET,
     { algorithm: "HS256", expiresIn: "24h" }
-  );
-};
-
-var generateRefreshToken = function (utilizador) {
-  return jwt.sign(
-    { id: utilizador.id, type: "refresh" },
-    process.env.SECRET,
-    { algorithm: "HS256", expiresIn: "7d" }
   );
 };
 
@@ -168,49 +182,21 @@ var login = async function (req, res) {
 
     var utilizador = await encontrarUtilizadorLogin(where);
 
-    // Auto-criar conta para colaborador que ja existe na BD mas nao tem login
-    if (!utilizador && email) {
-      var colaborador = await Colaborador.findOne({
-        where: { email_institucional: email.toLowerCase() },
-      }).catch(function () { return null; });
-
-      if (!colaborador) {
-        colaborador = await Colaborador.findOne({
-          where: { email_pessoal: email.toLowerCase() },
-        }).catch(function () { return null; });
-      }
-
-      if (colaborador && password === SENHA_PADRAO) {
-        var perfilColab = await Perfil.findOne({ where: { nome: "Colaborador" } });
-
-        var usernameGerado = email.toLowerCase().split("@")[0];
-
-        var existeUsername = await Utilizador.findOne({ where: { username: usernameGerado } });
-        if (existeUsername) {
-          usernameGerado = usernameGerado + "_" + Date.now().toString(36);
-        }
-
-        utilizador = await Utilizador.create({
-          nome_completo: colaborador.nome_completo,
-          email: email.toLowerCase(),
-          username: usernameGerado,
-          password: SENHA_PADRAO,
-          telefone: colaborador.telefone || null,
-          organizacao_id: colaborador.organizacao_id,
-          perfil_id: perfilColab ? perfilColab.id : null,
-          activo: true,
-          must_change_password: true,
-        });
-
-        await colaborador.update({ utilizador_id: utilizador.id }).catch(function () {});
-
-        utilizador = await encontrarUtilizadorLogin({ id: utilizador.id });
-
-        console.log(" Conta criada automaticamente para: " + email);
-      }
+    // Nao se cria conta no login. As contas de colaborador sao criadas por um
+    // administrador (ecra de Utilizadores) ou pelo suporte da plataforma.
+    if (!utilizador) {
+      return res.status(401).json({ error: "Credenciais inválidas" });
     }
 
-    if (!utilizador) {
+    if (bloqueadoAgora(utilizador)) {
+      return res.status(429).json({ error: "Demasiadas tentativas. Tente novamente mais tarde." });
+    }
+
+    // A palavra-passe e verificada antes de qualquer mensagem sobre o estado da
+    // conta, para nao revelar a existencia do email a quem nao a conhece.
+    var passwordValida = await utilizador.verificarPassword(password);
+    if (!passwordValida) {
+      await registarTentativaFalhada(utilizador);
       return res.status(401).json({ error: "Credenciais inválidas" });
     }
 
@@ -233,21 +219,6 @@ var login = async function (req, res) {
       });
     }
 
-    var passwordValida = await utilizador.verificarPassword(password);
-    if (!passwordValida) {
-      var tentativas = (utilizador.tentativas_login || 0) + 1;
-      var updateData = { tentativas_login: tentativas };
-      if (tentativas >= 5) {
-        updateData.bloqueado = true;
-      }
-      await atualizarDadosLogin(utilizador, updateData);
-
-      var msgExtra = tentativas >= 5
-        ? " Conta bloqueada por segurança."
-        : " Tentativa " + tentativas + " de 5.";
-      return res.status(401).json({ error: "Credenciais inválidas." + msgExtra });
-    }
-
     // A conta da plataforma tem um acesso proprio e nao entra pelo login das
     // organizacoes (nem o login das organizacoes aceita esta conta).
     if (utilizador.super_admin) {
@@ -257,15 +228,13 @@ var login = async function (req, res) {
       });
     }
 
-    await atualizarDadosLogin(utilizador, { ultimo_login: new Date(), tentativas_login: 0, bloqueado: false });
+    await atualizarDadosLogin(utilizador, { ultimo_login: new Date(), tentativas_login: 0, bloqueado_ate: null });
 
     var token = generateToken(utilizador);
-    var refreshToken = generateRefreshToken(utilizador);
 
     return res.status(200).json({
       mensagem: "Login realizado com sucesso",
       token: token,
-      refreshToken: refreshToken,
       utilizador: await serializarUtilizador(utilizador),
     });
   } catch (e) {
@@ -283,6 +252,11 @@ var register = async function (req, res) {
 
     if (!nome_completo || !email || !username || !password) {
       return res.status(400).json({ error: "Campos obrigatórios: nome_completo, email, username, password" });
+    }
+
+    var erroSenha = validarForcaSenha(password);
+    if (erroSenha) {
+      return res.status(400).json({ error: erroSenha });
     }
 
     var existente = await Utilizador.findOne({
@@ -364,8 +338,9 @@ var changePassword = async function (req, res) {
       return res.status(400).json({ error: "Password actual e nova password são obrigatórias" });
     }
 
-    if (password_nova.length < 6) {
-      return res.status(400).json({ error: "Nova password deve ter pelo menos 6 caracteres" });
+    var erroSenha = validarForcaSenha(password_nova);
+    if (erroSenha) {
+      return res.status(400).json({ error: erroSenha });
     }
 
     var utilizador = await Utilizador.findByPk(req.utilizador.id);
@@ -417,25 +392,21 @@ var loginPlataforma = async function (req, res) {
       return res.status(403).json({ error: "Conta bloqueada. Contacte o suporte." });
     }
 
-    var passwordValida = await utilizador.verificarPassword(password);
-    if (!passwordValida) {
-      var tentativas = (utilizador.tentativas_login || 0) + 1;
-      var updateData = { tentativas_login: tentativas };
-      if (tentativas >= 5) updateData.bloqueado = true;
-      await atualizarDadosLogin(utilizador, updateData);
-
-      var msgExtra = tentativas >= 5
-        ? " Conta bloqueada por segurança."
-        : " Tentativa " + tentativas + " de 5.";
-      return res.status(401).json({ error: "Credenciais inválidas." + msgExtra });
+    if (bloqueadoAgora(utilizador)) {
+      return res.status(429).json({ error: "Demasiadas tentativas. Tente novamente mais tarde." });
     }
 
-    await atualizarDadosLogin(utilizador, { ultimo_login: new Date(), tentativas_login: 0, bloqueado: false });
+    var passwordValida = await utilizador.verificarPassword(password);
+    if (!passwordValida) {
+      await registarTentativaFalhada(utilizador);
+      return res.status(401).json({ error: "Credenciais inválidas" });
+    }
+
+    await atualizarDadosLogin(utilizador, { ultimo_login: new Date(), tentativas_login: 0, bloqueado_ate: null });
 
     return res.status(200).json({
       mensagem: "Sessão da plataforma iniciada",
       token: generateToken(utilizador),
-      refreshToken: generateRefreshToken(utilizador),
       utilizador: await serializarUtilizador(utilizador),
     });
   } catch (e) {

@@ -6,6 +6,7 @@ var { guardarFicheiro, urlDoFicheiro, apagarFicheiroDeUrl } = require("../helper
 var { registar } = require("../middlewars/auditoria");
 var email = require("../helpers/email");
 var { MODULOS_SISTEMA } = require("../protect/rbac");
+var { validarForcaSenha } = require("../helpers/password");
 
 // ==================== PLATAFORMA (SUPER-ADMIN) ====================
 // Contas com super_admin = true gerem a lista de organizacoes. Nao pertencem
@@ -51,10 +52,7 @@ var validarCamposOrganizacao = function (dados) {
 };
 
 var validarSenha = function (senha) {
-  var valor = typeof senha === "string" ? senha : "";
-  if (valor.length < 8) return "A palavra-passe deve ter pelo menos 8 caracteres";
-  if (valor.length > 128) return "A palavra-passe não pode ter mais de 128 caracteres";
-  return null;
+  return validarForcaSenha(senha);
 };
 
 var validarUnicos = async function (dados, ignorarId, transaction) {
@@ -438,6 +436,7 @@ var reporSenha = async function (req, res) {
       must_change_password: true,
       tentativas_login: 0,
       bloqueado: false,
+      bloqueado_ate: null,
       token_reset: null,
       token_reset_expira: null,
     });
