@@ -67,6 +67,12 @@ var Utilizador = sequelize.define("Utilizador", {
     type: DataTypes.INTEGER,
     defaultValue: 0,
   },
+  // Bloqueio temporario por tentativas falhadas. O campo "bloqueado" fica
+  // reservado ao bloqueio manual feito pelo administrador.
+  bloqueado_ate: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
   token_reset: {
     type: DataTypes.STRING(500),
     allowNull: true,

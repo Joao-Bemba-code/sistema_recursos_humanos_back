@@ -40,9 +40,10 @@ router.post("/", authenticate, async function (req, res) {
     });
   } catch (e) {
     var limite = /demasiado grande/i.test(e.message);
+    var status = e.status || (limite ? 413 : 500);
     console.log("Erro no upload:", e.message);
-    return res.status(limite ? 413 : 500).json({
-      error: limite ? e.message : "Erro ao carregar ficheiro: " + e.message,
+    return res.status(status).json({
+      error: status === 500 ? "Erro ao carregar ficheiro." : e.message,
     });
   }
 });
@@ -52,9 +53,18 @@ router.post("/", authenticate, async function (req, res) {
 // servidos directamente.
 router.get("/:id", authenticateFlexivel, async function (req, res) {
   try {
+    if (!req.utilizador) {
+      return res.status(401).json({ error: "Autenticação necessária" });
+    }
     var ficheiro = await obterFicheiro(req.params.id, req.utilizador.organizacao_id);
     if (!ficheiro) {
       return res.status(404).json({ error: "Ficheiro nao encontrado" });
+    }
+
+    var dono = ficheiro.organizacao_id ? String(ficheiro.organizacao_id) : null;
+    var permitido = req.utilizador.super_admin === true || (!!dono && String(req.utilizador.organizacao_id) === dono);
+    if (dono && !permitido) {
+      return res.status(403).json({ error: "Sem permissão para aceder a este ficheiro" });
     }
 
     if (/^https?:\/\//.test(ficheiro.url)) {
@@ -63,11 +73,22 @@ router.get("/:id", authenticateFlexivel, async function (req, res) {
 
     var clean = String(ficheiro.url).split("?")[0];
     if (clean.indexOf("/uploads/") !== -1) {
-      var relativo = clean.substring(clean.indexOf("/uploads/") + "/uploads/".length).replace(/\.\./g, "");
-      var caminho = path.join(UPLOAD_DIR, relativo);
+      var relativo = clean.substring(clean.indexOf("/uploads/") + "/uploads/".length);
+      var base = path.resolve(UPLOAD_DIR);
+      var caminho = path.resolve(base, relativo);
+      if (caminho.indexOf(base + path.sep) !== 0 && caminho !== base) {
+        return res.status(400).json({ error: "Caminho de ficheiro inválido" });
+      }
       if (fs.existsSync(caminho)) {
-        res.setHeader("Content-Type", ficheiro.tipo || "application/octet-stream");
+        var tipoLocal = ficheiro.tipo || "application/octet-stream";
+        var extLocal = path.extname(caminho).toLowerCase();
+        var perigosoInline = tipoLocal === "image/svg+xml" || extLocal === ".svg" || tipoLocal === "text/html";
+        res.setHeader("Content-Type", tipoLocal);
         res.setHeader("Cache-Control", "private, max-age=3600");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        if (perigosoInline) {
+          res.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(ficheiro.nome || path.basename(caminho)));
+        }
         return res.send(fs.readFileSync(caminho));
       }
     }

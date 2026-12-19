@@ -43,10 +43,29 @@ var authenticate = async (req, res, next) => {
       return res.status(403).json({ error: "Conta bloqueada. Contacte o administrador." });
     }
 
+    // Bloqueio temporario por tentativas falhadas de login.
+    if (utilizador.bloqueado_ate && new Date(utilizador.bloqueado_ate).getTime() > Date.now()) {
+      return res.status(429).json({ error: "Demasiadas tentativas. Tente novamente mais tarde." });
+    }
+
     // Organizacao desactivada pela plataforma: ninguem dessa org entra.
     // O super-admin nao tem organizacao, por isso nao e afectado.
     if (utilizador.organizacao && utilizador.organizacao.activo === false) {
       return res.status(403).json({ error: "Organização desactivada. Contacte o suporte." });
+    }
+
+    // Palavra-passe marcada para troca: so passa o perfil e a troca em si.
+    // Assim a senha temporaria entregue ao utilizador deixa de dar acesso aos
+    // dados ate ser substituida.
+    if (utilizador.must_change_password) {
+      var url = String(req.originalUrl || req.url || "").split("?")[0];
+      var permitido = /^\/auth\/(profile|change-password)\/?$/.test(url);
+      if (!permitido) {
+        return res.status(403).json({
+          error: "É necessário alterar a palavra-passe antes de continuar.",
+          must_change_password: true,
+        });
+      }
     }
 
     prepararUtilizador(utilizador);
@@ -66,8 +85,11 @@ var authenticate = async (req, res, next) => {
 var authenticateFlexivel = async (req, res, next) => {
   var header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) {
+    // O token no endereco (?token=) serve para <img> e <a href> abrirem um
+    // ficheiro. So se aceita em leituras (GET/HEAD), nunca em escritas.
+    var metodo = String(req.method || "GET").toUpperCase();
     var tokenQuery = req.query && req.query.token;
-    if (tokenQuery) {
+    if (tokenQuery && (metodo === "GET" || metodo === "HEAD")) {
       req.headers.authorization = "Bearer " + tokenQuery;
     }
   }

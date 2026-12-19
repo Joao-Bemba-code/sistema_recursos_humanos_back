@@ -26,7 +26,6 @@ var MIME_POR_EXTENSAO = {
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
   ".webp": "image/webp",
-  ".svg": "image/svg+xml",
   ".bmp": "image/bmp",
   ".csv": "text/csv",
   ".txt": "text/plain",
@@ -34,6 +33,42 @@ var MIME_POR_EXTENSAO = {
   ".rar": "application/vnd.rar",
   ".json": "application/json",
 };
+
+var EXTENSOES_PERMITIDAS = {};
+Object.keys(MIME_POR_EXTENSAO).forEach(function (ext) { EXTENSOES_PERMITIDAS[ext] = true; });
+
+var MIMES_PERMITIDOS = {};
+Object.keys(MIME_POR_EXTENSAO).forEach(function (ext) {
+  MIMES_PERMITIDOS[MIME_POR_EXTENSAO[ext]] = true;
+});
+// Alguns browsers/servidores usam variantes comuns para estes tipos.
+MIMES_PERMITIDOS["image/pjpeg"] = true;
+MIMES_PERMITIDOS["image/jpg"] = true;
+MIMES_PERMITIDOS["application/x-zip-compressed"] = true;
+MIMES_PERMITIDOS["application/octet-stream"] = true; // fallback apenas com extensão válida
+
+function validarFicheiroUpload(nome, tipo) {
+  var ext = path.extname(String(nome || "")).toLowerCase();
+  if (!ext || !EXTENSOES_PERMITIDAS[ext]) {
+    var erro = new Error("Tipo de ficheiro não permitido. Extensões aceites: " + Object.keys(EXTENSOES_PERMITIDAS).join(", "));
+    erro.status = 400;
+    throw erro;
+  }
+
+  var mime = String(tipo || "").toLowerCase().split(";")[0].trim();
+  if (mime && !MIMES_PERMITIDOS[mime]) {
+    // Aceita quando o MIME é genérico mas a extensão é explicitamente permitida.
+    // Bloqueia MIME claramente diferente e não reconhecido.
+    var mimeEsperado = MIME_POR_EXTENSAO[ext];
+    if (mimeEsperado && mime !== mimeEsperado) {
+      var erroMime = new Error("Tipo de ficheiro inválido para a extensão enviada.");
+      erroMime.status = 400;
+      throw erroMime;
+    }
+  }
+
+  return { ext: ext, mime: MIME_POR_EXTENSAO[ext] || mime || "application/octet-stream" };
+}
 
 // Colunas que guardam referencias a ficheiros. Na migracao passam a apontar
 // directamente para o URL final (Cloudinary).
@@ -137,7 +172,9 @@ async function guardarFicheiro(opcoes) {
   }
 
   var nome = opcoes.nome || (opcoes.file && opcoes.file.name) || "ficheiro";
-  var tipo = opcoes.tipo || mimePorExtensao(opcoes.file || { name: nome });
+  var tipoDeclarado = opcoes.tipo || (opcoes.file && opcoes.file.mimetype) || mimePorExtensao(opcoes.file || { name: nome });
+  var validado = validarFicheiroUpload(nome, tipoDeclarado);
+  var tipo = MIME_POR_EXTENSAO[validado.ext] || tipoDeclarado || "application/octet-stream";
   var pasta = sanitizarPasta(opcoes.pasta);
   var publicId = nomePublicId(nome);
 
@@ -281,8 +318,12 @@ async function lerBufferDeUrl(url) {
   }
 
   if (clean.indexOf("/uploads/") !== -1) {
-    var relativo = clean.substring(clean.indexOf("/uploads/") + "/uploads/".length).replace(/\.\./g, "");
-    var caminho = path.join(UPLOAD_DIR, relativo);
+    var relativo = clean.substring(clean.indexOf("/uploads/") + "/uploads/".length);
+    var base = path.resolve(UPLOAD_DIR);
+    var caminho = path.resolve(base, relativo);
+    if (caminho.indexOf(base + path.sep) !== 0 && caminho !== base) {
+      return null;
+    }
     if (fs.existsSync(caminho)) {
       return fs.readFileSync(caminho);
     }
@@ -330,9 +371,13 @@ async function responderComFicheiro(res, referencia, nomeSugerido) {
 
   var nome = nomeDeReferencia(referencia, nomeSugerido);
   var extensao = nome.indexOf(".") !== -1 ? "." + nome.split(".").pop().toLowerCase() : "";
+  var tipo = MIME_POR_EXTENSAO[extensao] || "application/octet-stream";
+  // SVG pode conter script; forcar download para evitar execucao no browser.
+  var disposicao = extensao === ".svg" ? "attachment" : "attachment";
 
-  res.setHeader("Content-Type", MIME_POR_EXTENSAO[extensao] || "application/octet-stream");
-  res.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(nome));
+  res.setHeader("Content-Type", tipo);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Disposition", disposicao + "; filename*=UTF-8''" + encodeURIComponent(nome));
   res.setHeader("Content-Length", buffer.length);
   res.send(buffer);
   return true;
@@ -378,8 +423,12 @@ async function apagarFicheiroDeUrl(url) {
     }
 
     if (clean.indexOf("/uploads/") !== -1) {
-      var relativo = clean.substring(clean.indexOf("/uploads/") + "/uploads/".length).replace(/\.\./g, "");
-      var caminho = path.join(UPLOAD_DIR, relativo);
+      var relativo = clean.substring(clean.indexOf("/uploads/") + "/uploads/".length);
+      var base = path.resolve(UPLOAD_DIR);
+      var caminho = path.resolve(base, relativo);
+      if (caminho.indexOf(base + path.sep) !== 0 && caminho !== base) {
+        return;
+      }
       if (fs.existsSync(caminho)) fs.unlinkSync(caminho);
     }
   } catch (e) {
@@ -498,4 +547,6 @@ module.exports = {
   nomeDeReferencia,
   apagarFicheiroDeUrl,
   importarUploadsParaBD,
+  validarFicheiroUpload,
 };
+

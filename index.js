@@ -1,4 +1,4 @@
-var express = require("express");
+﻿var express = require("express");
 var fileUpload = require("express-fileupload");
 var dotenv = require("dotenv");
 dotenv.config();
@@ -60,12 +60,12 @@ var auditoria = require("./middlewars/auditoria");
 var auditoriaRoutes = require("./routers/auditoria");
 var planoRoutes = require("./routers/planos");
 
-// CORREÇÃO: Importação protegida do módulo seed para evitar o crash MODULE_NOT_FOUND
+// CORREÃ‡ÃƒO: ImportaÃ§Ã£o protegida do mÃ³dulo seed para evitar o crash MODULE_NOT_FOUND
 var seed = null;
 try {
   seed = require("./seed");
 } catch (e) {
-  console.log("⚠️ Aviso: O módulo de seed não foi encontrado ou falhou ao carregar.");
+  console.log("âš ï¸ Aviso: O mÃ³dulo de seed nÃ£o foi encontrado ou falhou ao carregar.");
 }
 
 var migrations = require("./migrations");
@@ -80,6 +80,7 @@ process.on("uncaughtException", function (err) {
 });
 
 var app = express();
+app.disable("x-powered-by");
 var port = process.env.PORT || 8000;
 
 // Seguranca
@@ -124,7 +125,7 @@ app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 // Sanitizacao
 app.use(sanitizeBody);
 
-// Auditoria: regista automaticamente todas as escritas (quem, o quê, quando e IP).
+// Auditoria: regista automaticamente todas as escritas (quem, o quÃª, quando e IP).
 // E instalado antes das rotas para capturar tambem pedidos que falhem.
 app.use(auditoria.middleware);
 
@@ -147,12 +148,12 @@ app.use("/uploads", authenticateFlexivel, async function (req, res, next) {
     if (registo) {
       var utilizador = req.utilizador;
       if (!utilizador) {
-        return res.status(401).json({ error: "Autenticação necessária" });
+        return res.status(401).json({ error: "AutenticaÃ§Ã£o necessÃ¡ria" });
       }
       var dono = registo.organizacao_id ? String(registo.organizacao_id) : null;
       var permitido = utilizador.super_admin === true || (!!dono && String(utilizador.organizacao_id) === dono);
       if (!permitido) {
-        return res.status(403).json({ error: "Sem permissão para aceder a este ficheiro" });
+        return res.status(403).json({ error: "Sem permissÃ£o para aceder a este ficheiro" });
       }
     }
   } catch (e) {
@@ -166,6 +167,9 @@ app.use("/uploads", authenticateFlexivel, async function (req, res, next) {
     res.set("Cache-Control", "no-store, no-cache, must-revalidate");
     res.set("Pragma", "no-cache");
     res.set("X-Content-Type-Options", "nosniff");
+    // O token pode ir no endereco (?token=) para <img>/<a>. Nao deixar que
+    // esse endereco siga no cabecalho Referer para outros sites.
+    res.set("Referrer-Policy", "no-referrer");
   },
 }));
 
@@ -267,7 +271,7 @@ app.get("/test", function (req, res) {
 
 app.get("/", function (req, res) {
   res.status(200).json({
-    msg: "API Sistema de Gestão de Recursos Humanos",
+    msg: "API Sistema de GestÃ£o de Recursos Humanos",
     versao: "1.0.0",
   });
 });
@@ -275,7 +279,7 @@ app.get("/", function (req, res) {
 // 404
 app.use(function (req, res) {
   console.log("Rota nao encontrada: " + req.method + " " + String(req.originalUrl || req.url).replace(/([?&]token=)[^&]*/gi, "$1[REDACTADO]"));
-  res.status(404).json({ error: "Rota não encontrada" });
+  res.status(404).json({ error: "Rota nÃ£o encontrada" });
 });
 
 // Error handler
@@ -314,7 +318,7 @@ app.listen(port, async function () {
   }
 
   try {
-    // CORREÇÃO: Execução condicional e segura do seed
+    // CORREÃ‡ÃƒO: ExecuÃ§Ã£o condicional e segura do seed
     if (seed && typeof seed === "function") {
       await seed();
       console.log(" Seeds executadas com sucesso!");
@@ -322,7 +326,7 @@ app.listen(port, async function () {
       await seed.seed();
       console.log(" Seeds executadas com sucesso!");
     } else {
-      console.log(" Ficheiro de seed ignorado (não definido ou sem função válida).");
+      console.log(" Ficheiro de seed ignorado (nÃ£o definido ou sem funÃ§Ã£o vÃ¡lida).");
     }
 
   } catch (e) {
@@ -335,3 +339,4 @@ app.listen(port, async function () {
     });
   }, 300000);
 });
+
