@@ -1,4 +1,5 @@
 var jwt = require("jsonwebtoken");
+var { Op } = require("sequelize");
 var { Utilizador, Perfil, Organizacao, Colaborador, Subscricao } = require("../models");
 var { prepararUtilizador, fundirPermissoes, normalizarPermissoesSistema } = require("../protect/rbac");
 var { modulosDoPlano } = require("../protect/planoModulos");
@@ -167,6 +168,28 @@ var serializarUtilizador = async function (utilizador) {
   return json;
 };
 
+// O login aceita tambem o BI ou o numero de colaborador (ex.: "020421296LA054"
+// ou "COL-00006"). O sistema encontra o colaborador e entra pela conta dele.
+var encontrarUtilizadorPorBi = async function (identificador) {
+  try {
+    var termo = String(identificador || "").trim();
+    if (!termo) return null;
+    var colaborador = await Colaborador.findOne({
+      where: {
+        utilizador_id: { [Op.ne]: null },
+        [Op.or]: [
+          { bi: termo },
+          { numero_colaborador: termo },
+        ],
+      },
+    });
+    if (!colaborador || !colaborador.utilizador_id) return null;
+    return await encontrarUtilizadorLogin({ id: colaborador.utilizador_id });
+  } catch (e) {
+    return null;
+  }
+};
+
 var login = async function (req, res) {
   try {
     var { email, username, password } = req.body;
@@ -181,6 +204,11 @@ var login = async function (req, res) {
     var where = email ? { email: email.toLowerCase() } : { username: username.toLowerCase() };
 
     var utilizador = await encontrarUtilizadorLogin(where);
+
+    // Sem conta com esse email/username: tenta o BI ou o numero de colaborador.
+    if (!utilizador && String(email || username || "").indexOf("@") === -1) {
+      utilizador = await encontrarUtilizadorPorBi(email || username);
+    }
 
     // Nao se cria conta no login. As contas de colaborador sao criadas por um
     // administrador (ecra de Utilizadores) ou pelo suporte da plataforma.

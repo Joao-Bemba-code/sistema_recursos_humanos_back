@@ -92,6 +92,29 @@ var list = async function (req, res) {
       offset: offset,
     });
 
+    // Funcao para relatorios: vem do contrato (preferindo o activo). O cargo
+    // continua a ser o recurso de reserva quando o contrato nao tem funcao.
+    var funcaoPorColaborador = {};
+    var idsLista = rows.map(function (r) { return r.id; });
+    if (idsLista.length > 0) {
+      var contratosLista = await Contrato.findAll({
+        where: { colaborador_id: { [Op.in]: idsLista } },
+        attributes: ["colaborador_id", "funcao", "estado", "createdAt"],
+        order: [["createdAt", "DESC"]],
+      });
+      contratosLista.forEach(function (ct) {
+        if (!ct.funcao) return;
+        var actual = funcaoPorColaborador[ct.colaborador_id];
+        if (!actual || (ct.estado === "Activo" && actual.estado !== "Activo")) {
+          funcaoPorColaborador[ct.colaborador_id] = ct;
+        }
+      });
+    }
+    rows.forEach(function (r) {
+      var ct = funcaoPorColaborador[r.id];
+      r.dataValues.funcao = (ct && ct.funcao) || (r.cargo && r.cargo.nome) || null;
+    });
+
     return res.status(200).json({
       dados: rows,
       paginacao: {
