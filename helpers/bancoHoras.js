@@ -1,5 +1,5 @@
 var { Op } = require("sequelize");
-var { sequelize, BancoHoraMovimento, EscalaSemanal, PedidoColaborador } = require("../models");
+var { sequelize, BancoHoraMovimento, EscalaSemanal, PedidoColaborador, Feriado } = require("../models");
 
 // ===========================================================================
 // BANCO DE HORAS
@@ -7,6 +7,9 @@ var { sequelize, BancoHoraMovimento, EscalaSemanal, PedidoColaborador } = requir
 // 08:00-16:00) cria uma divida. Pedido de dispensa aprovado justifica
 // automaticamente. Horas feitas a mais noutro dia compensam automaticamente.
 // O que ficar pendente e descontado no fecho do mes a salario_base/30/8.
+// Feriados inteiros (ex.: 25 a 27/12 e 01 a 03/01) nao geram divida nem
+// credito. Meios-dias festivos (ex.: 24 e 31/12, saida as 12h00) ajustam a
+// saida/horas previstas para a hora limite, sem desconto no banco de horas.
 // ===========================================================================
 
 var arredondar = function (v) {
@@ -161,6 +164,68 @@ var dispensaAprovadaParaData = async function (colaborador_id, data) {
   return null;
 };
 
+// Feriado (global ou da organizacao) aplicavel a uma data. A tabela tem UNICO
+// por data, por isso existe no maximo um registo.
+var obterFeriadoDaData = async function (data) {
+  if (!data) return null;
+  try {
+    return await Feriado.findOne({ where: { data: data } });
+  } catch (e) {
+    return null;
+  }
+};
+
+// Calculo puro das horas a lanCar no banco para um registo de presenca,
+// tendo em conta o horario previsto e o feriado do dia (se houver).
+// Exportado para testes unitarios sem base de dados.
+var calcularMovimentosDoRegisto = function (registo, previsto, feriado) {
+  var semBanco = ["Ausente", "Licenca", "Ferias", "Fim_semana"];
+  var horasTrabalhadas = Number(registo && registo.horas_trabalhadas);
+  var mediuHoras = isFinite(horasTrabalhadas) && horasTrabalhadas > 0;
+
+  // Feriado inteiro: nem divida nem credito (dispensa festiva).
+  if (feriado && !feriado.meio_dia) return { horasDeficit: 0, horasCredito: 0 };
+  if (!registo || !previsto || semBanco.includes(registo.estado) || !mediuHoras) {
+    return { horasDeficit: 0, horasCredito: 0 };
+  }
+
+  var entradaPrevista = paraMinutos(previsto.entrada);
+  var saidaPrevista = paraMinutos(previsto.saida);
+  var horasPrevistas = Number(previsto.horas) || 0;
+
+  // Meio-dia festivo (24 e 31 de Dezembro, saida as 12h00): a saida antecipada
+  // ate a hora limite e' dispensa institucional, nao falta nem divida.
+  if (feriado && feriado.meio_dia) {
+    var limite = paraMinutos(feriado.hora_limite);
+    if (limite !== null) {
+      saidaPrevista = limite;
+      horasPrevistas = entradaPrevista !== null && limite > entradaPrevista
+        ? arredondar((limite - entradaPrevista) / 60)
+        : 0;
+    }
+  }
+
+  var horasDeficit = 0;
+  var horasCredito = 0;
+  var saidaReal = paraMinutos(registo.hora_saida);
+
+  if (saidaReal !== null && entradaPrevista !== null && saidaPrevista !== null) {
+    var antecipacao = saidaReal - saidaPrevista;
+    // Turno que passa da meia-noite (ex.: 20:00-04:00): saida 02:00 e' antes
+    // da saida prevista 04:00.
+    if (antecipacao < -12 * 60) antecipacao += 24 * 60;
+    if (antecipacao < 0) {
+      horasDeficit = arredondar(Math.min(-antecipacao / 60, horasTrabalhadas));
+      if (horasDeficit < 0.01) horasDeficit = 0;
+    }
+  }
+
+  var excedente = arredondar(horasTrabalhadas - horasPrevistas);
+  if (excedente >= 0.01 && !horasDeficit) horasCredito = excedente;
+
+  return { horasDeficit: horasDeficit, horasCredito: horasCredito };
+};
+
 // Cria/atualiza os movimentos resultantes de um registo de presenca.
 // Movimentos ja justificados ou descontados nunca sao alterados.
 var sincronizarPresenca = async function (registo) {
@@ -175,33 +240,11 @@ var sincronizarPresenca = async function (registo) {
   var deficit = existentes.find(function (m) { return m.tipo === "deficit_saida_antecipada"; });
   var compensacao = existentes.find(function (m) { return m.tipo === "compensacao"; });
 
-  var semBanco = ["Ausente", "Licenca", "Ferias", "Fim_semana"];
-  var horasTrabalhadas = Number(registo.horas_trabalhadas);
-  var mediuHoras = isFinite(horasTrabalhadas) && horasTrabalhadas > 0;
-
-  var horasDeficit = 0;
-  var horasCredito = 0;
-
-  if (!semBanco.includes(registo.estado) && mediuHoras) {
-    var previsto = await obterHorarioPrevisto(colaborador_id, data);
-    var entradaPrevista = paraMinutos(previsto.entrada);
-    var saidaPrevista = paraMinutos(previsto.saida);
-    var saidaReal = paraMinutos(registo.hora_saida);
-
-    if (saidaReal !== null && entradaPrevista !== null && saidaPrevista !== null) {
-      var antecipacao = saidaReal - saidaPrevista;
-      // Turno que passa da meia-noite (ex.: 20:00-04:00): saida 02:00 e' antes
-      // da saida prevista 04:00.
-      if (antecipacao < -12 * 60) antecipacao += 24 * 60;
-      if (antecipacao < 0) {
-        horasDeficit = arredondar(Math.min(-antecipacao / 60, horasTrabalhadas));
-        if (horasDeficit < 0.01) horasDeficit = 0;
-      }
-    }
-
-    var excedente = arredondar(horasTrabalhadas - previsto.horas);
-    if (excedente >= 0.01 && !horasDeficit) horasCredito = excedente;
-  }
+  var feriado = await obterFeriadoDaData(data);
+  var previsto = await obterHorarioPrevisto(colaborador_id, data);
+  var calculo = calcularMovimentosDoRegisto(registo, previsto, feriado);
+  var horasDeficit = calculo.horasDeficit;
+  var horasCredito = calculo.horasCredito;
 
   var alterou = false;
 
@@ -221,7 +264,7 @@ var sincronizarPresenca = async function (registo) {
         observacoes: dispensa
           ? "Dispensa aprovada (pedido " + String(dispensa.id).substring(0, 8) + ")"
           : "Saida as " + (registo.hora_saida || "--:--") + " (previsto " +
-            (await obterHorarioPrevisto(colaborador_id, data)).saida + ")",
+            (feriado && feriado.meio_dia && feriado.hora_limite ? feriado.hora_limite : previsto.saida) + ")",
       });
       alterou = true;
     } else if (deficit.estado === "aberto" && Number(deficit.horas) !== -horasDeficit) {
@@ -398,6 +441,8 @@ module.exports = {
   paraMinutos,
   duracaoHoras,
   obterHorarioPrevisto,
+  obterFeriadoDaData,
+  calcularMovimentosDoRegisto,
   liquidoMovimento,
   recalcularCompensacoes,
   sincronizarPresenca,
