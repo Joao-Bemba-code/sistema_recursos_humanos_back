@@ -1,8 +1,9 @@
 var { Op } = require("sequelize");
-var { Aviso, ComunicacaoAnexo, Utilizador, Colaborador, Departamento, Cargo, Unidade, Seccao, UnidadeSeccao, Notificacao } = require("../models");
+var { Aviso, ComunicacaoAnexo, ComunicacaoComentario, Utilizador, Colaborador, Departamento, Cargo, Unidade, Seccao, UnidadeSeccao, Notificacao } = require("../models");
 var { perfisUtilizador, fundirPermissoes, temPermissao } = require("../protect/rbac");
 var { vinculosDoColaborador } = require("../helpers/vinculos");
 var notificacaoController = require("./notificacaoController");
+var { validarTextoComentario, extrairMencoes, filtrarMencionados } = require("../helpers/mencoes");
 var { obterIdsDestinatarios, linkDoComunicado } = require("../helpers/destinatariosComunicado");
 
 // Limites dos anexos (guardados na BD em base64): ate 8 ficheiros, cada um
@@ -610,4 +611,123 @@ var downloadAnexo = async function (req, res) {
   }
 };
 
-module.exports = { list, get, create, update, remove, togglePublicado, downloadAnexo, destinatarios };
+// Carrega o comunicado se pertencer a organizacao e for visivel para quem pede.
+// Devolve { aviso } ou { status, mensagem }.
+var carregarComunicadoVisivel = async function (req) {
+  var aviso = await Aviso.findOne({
+    where: { id: req.params.id, organizacao_id: req.utilizador.organizacao_id },
+  });
+  if (!aviso) return { status: 404, mensagem: "Comunicado não encontrado" };
+  if (!aviso.publicado && !isGestor(req)) {
+    return { status: 403, mensagem: "Comunicado não disponível" };
+  }
+  return { aviso: aviso };
+};
+
+// ==================== COMENTARIOS ====================
+
+var listarComentarios = async function (req, res) {
+  try {
+    var carregado = await carregarComunicadoVisivel(req);
+    if (carregado.status) return res.status(carregado.status).json({ error: carregado.mensagem });
+
+    var comentarios = await ComunicacaoComentario.findAll({
+      where: { comunicado_id: carregado.aviso.id, organizacao_id: req.utilizador.organizacao_id },
+      include: [{ model: Utilizador, as: "utilizador", attributes: ["id", "nome_completo", "fotografia"] }],
+      order: [["createdAt", "ASC"]],
+    });
+    return res.status(200).json({ dados: comentarios });
+  } catch (e) {
+    console.log("Erro ao listar comentários:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var criarComentario = async function (req, res) {
+  try {
+    var carregado = await carregarComunicadoVisivel(req);
+    if (carregado.status) return res.status(carregado.status).json({ error: carregado.mensagem });
+
+    var texto = req.body && typeof req.body.texto === "string" ? req.body.texto.trim() : "";
+    var erroTexto = validarTextoComentario(texto);
+    if (erroTexto) return res.status(400).json({ error: erroTexto });
+
+    var comentario = await ComunicacaoComentario.create({
+      comunicado_id: carregado.aviso.id,
+      organizacao_id: req.utilizador.organizacao_id,
+      utilizador_id: req.utilizador.id,
+      texto: texto,
+    });
+
+    // Notifica as pessoas mencionadas no comentario (@username ou @email).
+    var mencoes = extrairMencoes(texto);
+    var mencionados = [];
+    if (mencoes.length > 0) {
+      try {
+        var candidatos = await Utilizador.findAll({
+          where: { organizacao_id: req.utilizador.organizacao_id },
+          attributes: ["id", "nome_completo", "username", "email"],
+        });
+        mencionados = filtrarMencionados(candidatos, mencoes, req.utilizador.id);
+        var link = linkDoComunicado(carregado.aviso.id);
+        var autor = (req.utilizador && req.utilizador.nome_completo) || "Alguém";
+        for (var i = 0; i < mencionados.length; i++) {
+          await notificacaoController.create({
+            organizacao_id: req.utilizador.organizacao_id,
+            utilizador_id: mencionados[i].id,
+            titulo: "Foi mencionado num comentário",
+            mensagem: autor + " mencionou-o em: " + String(carregado.aviso.titulo || "Comunicado").slice(0, 80),
+            tipo: "info",
+            link: link,
+            modulo: "comunicados",
+          });
+        }
+      } catch (e) {
+        console.log("Aviso: nao foi possivel notificar menções:", e.message);
+      }
+    }
+
+    var criado = await ComunicacaoComentario.findByPk(comentario.id, {
+      include: [{ model: Utilizador, as: "utilizador", attributes: ["id", "nome_completo", "fotografia"] }],
+    });
+    return res.status(201).json({
+      mensagem: "Comentário publicado",
+      dados: criado,
+      mencoes: mencionados.map(function (u) {
+        return { id: u.id, nome_completo: u.nome_completo, username: u.username };
+      }),
+    });
+  } catch (e) {
+    console.log("Erro ao criar comentário:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var removerComentario = async function (req, res) {
+  try {
+    var comentario = await ComunicacaoComentario.findOne({
+      where: {
+        id: req.params.comentarioId,
+        comunicado_id: req.params.id,
+        organizacao_id: req.utilizador.organizacao_id,
+      },
+    });
+    if (!comentario) return res.status(404).json({ error: "Comentário não encontrado" });
+
+    // So o autor ou um gestor de comunicados pode eliminar.
+    if (String(comentario.utilizador_id) !== String(req.utilizador.id) && !isGestor(req)) {
+      return res.status(403).json({ error: "Sem permissão para eliminar este comentário" });
+    }
+
+    await comentario.destroy();
+    return res.status(200).json({ mensagem: "Comentário eliminado" });
+  } catch (e) {
+    console.log("Erro ao eliminar comentário:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+module.exports = {
+  list, get, create, update, remove, togglePublicado, downloadAnexo, destinatarios,
+  listarComentarios, criarComentario, removerComentario,
+};

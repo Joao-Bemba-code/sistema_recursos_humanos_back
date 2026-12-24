@@ -516,6 +516,22 @@ var migrations = async function () {
     );
     console.log(" Tabela 'comunicado_anexos' garantida!");
 
+    // ==================== COMENTARIOS DE COMUNICADOS ====================
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `comunicado_comentarios` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`comunicado_id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NOT NULL, " +
+      "`utilizador_id` CHAR(36) NOT NULL, " +
+      "`texto` TEXT NOT NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `comunicado_comentarios_comunicado_idx` (`comunicado_id`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela 'comunicado_comentarios' garantida!");
+
     // ==================== PERFIL COLABORADOR: minimo garantido (uma vez) ====================
     // Ate agora o login forjava permissoes minimas para o perfil "Colaborador"
     // (independentemente da BD). Esse forjamento foi removido: a matriz da BD

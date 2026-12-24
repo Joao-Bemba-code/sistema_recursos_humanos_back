@@ -1,4 +1,4 @@
-var { Contrato, Colaborador } = require("../models");
+var { Contrato, Colaborador, Unidade, Departamento } = require("../models");
 var { Op } = require("sequelize");
 var { orgDaSessao, incluirColaboradorDaOrg, colaboradorNaOrg } = require("../helpers/organizacao");
 var { termoLike, camposColaboradorAlias } = require("../helpers/pesquisa");
@@ -10,6 +10,18 @@ var ATRIBUTOS_COLABORADOR = [
   "provincia", "habilitacoes", "genero", "data_nascimento", "telefone",
   "email_pessoal",
 ];
+// Colaborador do contrato com a unidade organica e o departamento, para o
+// contrato preencher sempre a "Unidade Organica" mesmo que o contrato nao
+// tenha local_trabalho guardado.
+var incluirColaboradorContrato = function (orgId, attributes) {
+  var attrs = attributes || ATRIBUTOS_COLABORADOR.concat(["unidade_negocio", "unidade_id", "departamento_id"]);
+  var inc = incluirColaboradorDaOrg(orgId, attrs);
+  inc.include = [
+    { model: Unidade, as: "unidade", attributes: ["id", "nome"], required: false },
+    { model: Departamento, as: "departamento", attributes: ["id", "nome"], required: false },
+  ];
+  return inc;
+};
 var { spawn } = require("child_process");
 var path = require("path");
 var fs = require("fs");
@@ -35,7 +47,7 @@ exports.listar = async (req, res, next) => {
 
     const { count, rows } = await Contrato.findAndCountAll({
       where,
-      include: [incluirColaboradorDaOrg(orgId, ATRIBUTOS_COLABORADOR)],
+      include: [incluirColaboradorContrato(orgId)],
       // Necessario para pesquisar por "$colaborador.campo$" com limit/offset.
       subQuery: false,
       order: [["data_inicio", "DESC"]],
@@ -63,7 +75,7 @@ exports.obter = async (req, res, next) => {
   try {
     const c = await Contrato.findOne({
       where: { id: req.params.id },
-      include: [incluirColaboradorDaOrg(orgDaSessao(req), ATRIBUTOS_COLABORADOR)],
+      include: [incluirColaboradorContrato(orgDaSessao(req))],
     });
     if (!c) return res.status(404).json({ error: "Contrato não encontrado" });
     res.json({ dados: c });
@@ -170,13 +182,63 @@ exports.stats = async (req, res, next) => {
   }
 };
 
+// Preenche um modelo DOCX da organizacao com os dados do contrato e do
+// colaborador (mesmo motor da minuta padrao). Devolve o buffer do DOCX
+// gerado, ou null quando nao foi possivel.
+var preencherModeloOrgDocx = function (buffer, contrato, colab) {
+  return new Promise(function (resolve) {
+    var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "contrato-org-"));
+    var entrada = path.join(tmpDir, "modelo.docx");
+    var saida = path.join(tmpDir, "contrato.docx");
+    var acabou = false;
+    var terminar = function (resultado) {
+      if (acabou) return;
+      acabou = true;
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+      resolve(resultado);
+    };
+    try { fs.writeFileSync(entrada, buffer); } catch (e) { terminar(null); return; }
+
+    var scriptPath = path.join(__dirname, "..", "templates", "gerar_contrato_docx.py");
+    var pyCmd = process.platform === "win32" ? "python" : "python3";
+    var py = spawn(pyCmd, [scriptPath], { stdio: ["pipe", "pipe", "pipe"] });
+    var stderr = "";
+    py.stderr.on("data", function (d) { stderr += d.toString(); });
+    py.on("error", function () { terminar(null); });
+    py.on("close", function (code) {
+      if (code !== 0 || !fs.existsSync(saida)) {
+        console.error("preencherModeloOrgDocx stderr:", stderr.slice(0, 300));
+        return terminar(null);
+      }
+      try { terminar(fs.readFileSync(saida)); } catch (e) { terminar(null); }
+    });
+    py.stdin.write(JSON.stringify({
+      template: entrada,
+      output: saida,
+      contrato: contrato.toJSON ? contrato.toJSON() : contrato,
+      colaborador: colab ? (colab.toJSON ? colab.toJSON() : colab) : {},
+    }));
+    py.stdin.end();
+  });
+};
+
 exports.gerarDocumento = async (req, res, next) => {
   try {
     var contrato = await Contrato.findOne({
       where: { id: req.params.id },
-      include: [incluirColaboradorDaOrg(orgDaSessao(req))],
+      include: [incluirColaboradorContrato(orgDaSessao(req))],
     });
     if (!contrato) return res.status(404).json({ error: "Contrato não encontrado" });
+
+    var colab = contrato.colaborador || null;
+    if (!colab && contrato.colaborador_id) {
+      colab = await Colaborador.findByPk(contrato.colaborador_id, {
+        include: [
+          { model: Unidade, as: "unidade", attributes: ["id", "nome"], required: false },
+          { model: Departamento, as: "departamento", attributes: ["id", "nome"], required: false },
+        ],
+      });
+    }
 
     var { Organizacao } = require("../models");
     var org = await Organizacao.findByPk(orgDaSessao(req));
@@ -186,6 +248,16 @@ exports.gerarDocumento = async (req, res, next) => {
       var buffer = await lerBufferDeUrl(org.modelo_contrato_url);
       if (buffer) {
         var ext = path.extname(nomeModelo).toLowerCase();
+        // Modelo DOCX: usa o modelo da organizacao preenchido com os dados.
+        if (ext === ".docx") {
+          var preenchido = await preencherModeloOrgDocx(buffer, contrato, colab);
+          if (preenchido) {
+            res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            res.setHeader("Content-Disposition", 'attachment; filename*=UTF-8\'\'' + encodeURIComponent(nomeModelo));
+            return res.send(preenchido);
+          }
+        }
+        // PDF (ou DOCX sem preenchimento possivel): envia o ficheiro tal como foi carregado.
         var mime = ext === ".pdf" ? "application/pdf"
           : ext === ".doc" ? "application/msword"
           : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -194,11 +266,6 @@ exports.gerarDocumento = async (req, res, next) => {
         return res.send(buffer);
       }
       return res.redirect(org.modelo_contrato_url);
-    }
-
-    var colab = contrato.colaborador || null;
-    if (!colab && contrato.colaborador_id) {
-      colab = await Colaborador.findByPk(contrato.colaborador_id);
     }
 
     var tipo = req.query.tipo || contrato.tipo || "Indeterminado";

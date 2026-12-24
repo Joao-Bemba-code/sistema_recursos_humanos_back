@@ -27,6 +27,7 @@ var Feriado = require("./Feriado");
 var EscalaSemanal = require("./EscalaSemanal");
 var { Aviso } = require("./Comunicacao");
 var { ComunicacaoAnexo } = require("./ComunicacaoAnexo");
+var { ComunicacaoComentario } = require("./ComunicacaoComentario");
 var Notificacao = require("./Notificacao");
 var NotificacaoPush = require("./NotificacaoPush");
 var PedidoColaborador = require("./PedidoColaborador");
@@ -313,6 +314,11 @@ Aviso.belongsTo(Unidade, { foreignKey: "unidade_id", as: "unidade", constraints:
 // Aviso -> Anexos (guardados na BD). Sem FK a nivel de BD (TiDB).
 Aviso.hasMany(ComunicacaoAnexo, { foreignKey: "comunicado_id", as: "anexos", constraints: false });
 ComunicacaoAnexo.belongsTo(Aviso, { foreignKey: "comunicado_id", as: "comunicado", constraints: false });
+
+// Aviso -> Comentarios (qualquer utilizador da organizacao pode comentar).
+Aviso.hasMany(ComunicacaoComentario, { foreignKey: "comunicado_id", as: "comentarios", constraints: false });
+ComunicacaoComentario.belongsTo(Aviso, { foreignKey: "comunicado_id", as: "comunicado", constraints: false });
+ComunicacaoComentario.belongsTo(Utilizador, { foreignKey: "utilizador_id", as: "utilizador", constraints: false });
 
 // LogAuditoria -> Utilizador
 Utilizador.hasMany(LogAuditoria, { foreignKey: "utilizador_id", as: "logs" });
@@ -800,6 +806,7 @@ module.exports = {
   EscalaSemanal,
   Aviso,
   ComunicacaoAnexo,
+  ComunicacaoComentario,
   Notificacao,
   NotificacaoPush,
   PedidoColaborador,
