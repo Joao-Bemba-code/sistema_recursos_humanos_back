@@ -627,6 +627,8 @@ var syncDatabase = async () => {
         "`id` CHAR(36) NOT NULL, " +
         "`data` DATE NOT NULL, " +
         "`descricao` VARCHAR(200) NULL, " +
+        "`meio_dia` BOOLEAN NOT NULL DEFAULT false, " +
+        "`hora_limite` VARCHAR(5) NULL, " +
         "`organizacao_id` CHAR(36) NULL, " +
         "`createdAt` DATETIME NOT NULL, " +
         "`updatedAt` DATETIME NOT NULL, " +

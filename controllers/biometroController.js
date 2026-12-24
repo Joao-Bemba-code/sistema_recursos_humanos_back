@@ -992,14 +992,15 @@ var marcarAusentesAutomaticos = async function (colaboradores, mapaEscalas, desd
     mapaEscalas = await carregarMapaEscalas(colaboradores);
   }
 
-  // Feriados da janela: ninguem e marcado Ausente num feriado
+  // Feriados inteiros da janela: ninguem e marcado Ausente. Meios-dias festivos
+  // (ex.: 24 e 31/12 ate as 12h00) mantem a manha como expediente normal.
   var feriados = await Feriado.findAll({
-    attributes: ["data"],
+    attributes: ["data", "meio_dia"],
     where: { data: { [Op.gte]: inicioJanela, [Op.lte]: fimJanela } },
   });
   var datasFeriado = {};
   for (var f = 0; f < feriados.length; f++) {
-    datasFeriado[dataLocal(feriados[f].data)] = true;
+    if (!feriados[f].meio_dia) datasFeriado[dataLocal(feriados[f].data)] = true;
   }
 
   // 1) Uma consulta: picagens da janela (para saber quem passou o dedo)
@@ -1361,10 +1362,10 @@ var reclassificarAutomaticos = async function (desdeStr) {
     removidos++;
   }
 
-  var feriadosTodos = await Feriado.findAll({ attributes: ["data"] });
+  var feriadosTodos = await Feriado.findAll({ attributes: ["data", "meio_dia"] });
   var datasFeriadoTodos = {};
   for (var ft = 0; ft < feriadosTodos.length; ft++) {
-    datasFeriadoTodos[dataLocal(feriadosTodos[ft].data)] = true;
+    if (!feriadosTodos[ft].meio_dia) datasFeriadoTodos[dataLocal(feriadosTodos[ft].data)] = true;
   }
 
   for (var r2 = 0; r2 < registos.length; r2++) {
@@ -1457,6 +1458,7 @@ module.exports = {
   mapeamento,
   picagens,
   reclassificarAutomaticos,
+  marcarAusentesAutomaticos,
   escalaFallback,
   escalaDoDia,
   escalaNaData,

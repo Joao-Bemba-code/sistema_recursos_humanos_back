@@ -39,6 +39,11 @@ var create = async function (req, res) {
     var data = String(req.body.data || "").slice(0, 10);
     var dataFim = req.body.data_fim ? String(req.body.data_fim).slice(0, 10) : "";
     var descricao = req.body.descricao ? String(req.body.descricao).slice(0, 200) : null;
+    var meioDia = req.body.meio_dia === true || req.body.meio_dia === "true" || req.body.meio_dia === 1 || req.body.meio_dia === "1";
+    var horaLimite = meioDia && req.body.hora_limite ? String(req.body.hora_limite).slice(0, 5) : null;
+    if (meioDia && (!horaLimite || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(horaLimite))) {
+      return res.status(400).json({ error: "Hora limite inválida para meio-dia. Use o formato HH:MM" });
+    }
 
     var validarData = function (texto) {
       return /^\d{4}-\d{2}-\d{2}$/.test(texto) && !isNaN(new Date(texto + "T00:00:00").getTime());
@@ -81,24 +86,29 @@ var create = async function (req, res) {
       criados.push(await Feriado.create({
         data: datas[i],
         descricao: descricao,
+        meio_dia: meioDia,
+        hora_limite: horaLimite,
         organizacao_id: req.organizacao_id,
       }));
     }
 
-    // Limpar "Ausente" automaticos dos dias do feriado
+    // Limpar "Ausente" automaticos dos dias de feriado inteiro. Num meio-dia
+    // festivo a manha e expediente normal, por isso as faltas mantem-se.
     var removidos = 0;
-    try {
-      removidos = await RegistoPresenca.destroy({
-        where: {
-          data: { [Op.in]: datas },
-          estado: "Ausente",
-          metodo: "Biometrico",
-          hora_entrada: null,
-          ajustado_manual: { [Op.or]: [false, null] },
-        },
-      });
-    } catch (limparErr) {
-      console.log("Aviso ao limpar ausentes do feriado:", limparErr.message);
+    if (!meioDia) {
+      try {
+        removidos = await RegistoPresenca.destroy({
+          where: {
+            data: { [Op.in]: datas },
+            estado: "Ausente",
+            metodo: "Biometrico",
+            hora_entrada: null,
+            ajustado_manual: { [Op.or]: [false, null] },
+          },
+        });
+      } catch (limparErr) {
+        console.log("Aviso ao limpar ausentes do feriado:", limparErr.message);
+      }
     }
 
     return res.status(201).json({

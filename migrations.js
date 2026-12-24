@@ -1,5 +1,6 @@
 var { sequelize } = require("./config");
-var { sequelize: syncModel, Perfil } = require("./models");
+var { sequelize: syncModel, Perfil, Feriado } = require("./models");
+var { aplicarCalendarioFestivo } = require("./helpers/calendarioFestivo");
 
 // Utilitários idempotentes
 var colunasDaTabela = async function (tabela) {
@@ -328,7 +329,21 @@ var migrations = async function () {
       "UNIQUE KEY `feriados_data_unique` (`data`)" +
       ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
     );
+    await adicionarColuna("feriados", "meio_dia", "BOOLEAN NOT NULL DEFAULT false");
+    await adicionarColuna("feriados", "hora_limite", "VARCHAR(5) NULL");
     console.log(" Tabela 'feriados' garantida!");
+
+    // Calendario festivo institucional (Natal/Ano Novo 2026-2027) para TODAS as
+    // organizacoes. Corre em todos os arranques/deploys, de forma idempotente,
+    // mesmo quando a tabela ja tem feriados: garante 25/26/27 de Dezembro e
+    // 01/02/03 de Janeiro como dispensa, e 24/31 de Dezembro como meio-dia
+    // festivo (saida as 12h00 sem desconto no banco de horas).
+    try {
+      var calendario = await aplicarCalendarioFestivo(Feriado);
+      console.log(" Calendario festivo garantido (criados=" + calendario.criados + ", actualizados=" + calendario.actualizados + ")!");
+    } catch (calendarioErr) {
+      console.log(" Aviso: problema ao aplicar calendario festivo:", calendarioErr.message);
+    }
 
     // Seed dos feriados nacionais de Angola 2026 (so quando a tabela esta vazia;
     // se o RH apagar algum feriado, o arranque nao o volta a criar so por si)
