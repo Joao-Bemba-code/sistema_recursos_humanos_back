@@ -645,11 +645,19 @@ var gerarSenhaTemporaria = function () {
   return "Dm" + crypto.randomBytes(9).toString("hex") + "!A1";
 };
 
+// Formata a data no fuso local (YYYY-MM-DD). toISOString() convertia para UTC
+// e, em fusos como UTC+1, a data final ficava 1 dia antes do prazo exacto.
+var dataLocal = function (d) {
+  var mm = String(d.getMonth() + 1).padStart(2, "0");
+  var dd = String(d.getDate()).padStart(2, "0");
+  return d.getFullYear() + "-" + mm + "-" + dd;
+};
+
 var dataAjuizada = function (dias) {
   var d = new Date();
   d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() + dias);
-  return d.toISOString().slice(0, 10);
+  return dataLocal(d);
 };
 
 // Cria organizacao + administrador a partir de um pedido de demonstracao,
@@ -706,7 +714,11 @@ var converterDemonstracao = async function (req, res) {
       plano = await Plano.findOne({ where: { nome: "Teste (7 dias)", activo: true }, transaction: t });
     }
 
-    var dias = diasPedido || (plano ? parseInt(plano.duracao_dias, 10) : 0) || 7;
+    // Duracao manual (corpo.dias) so conta quando enviada; caso contrario
+    // vale a duracao exacta do plano escolhido (ou 7 dias sem plano).
+    var dias = (isFinite(diasPedido) && diasPedido > 0)
+      ? diasPedido
+      : ((plano ? parseInt(plano.duracao_dias, 10) : 0) || 7);
     dias = Math.max(1, Math.min(dias, 365));
 
     var emailAdmin = textoLimpo(corpo.email_admin || pedido.email || "", 150).toLowerCase();
@@ -737,7 +749,7 @@ var converterDemonstracao = async function (req, res) {
       return res.status(400).json({ error: erroSenha });
     }
 
-    var inicio = new Date().toISOString().slice(0, 10);
+    var inicio = dataLocal(new Date());
     var fim = dataAjuizada(dias);
 
     var organizacao = await Organizacao.create({
@@ -859,12 +871,19 @@ var reenviarCredenciais = async function (req, res) {
     await t.commit();
     t = null;
 
+    // Dias reais da subscricao (data_inicio -> data_fim), em vez de 7 fixo.
+    var diasSub = 7;
+    var inicioSub = new Date(sub.data_inicio);
+    var fimSub = new Date(sub.data_fim);
+    var diffDias = Math.round((fimSub.getTime() - inicioSub.getTime()) / 86400000);
+    if (isFinite(diffDias) && diffDias > 0) diasSub = diffDias;
+
     var envio = await email.enviarCredenciaisDemo({
       nome: admin.nome_completo,
       empresa: pedido.empresa,
       email: admin.email,
       password: senha,
-      dias: 7,
+      dias: diasSub,
       data_fim: sub.data_fim,
     });
 
@@ -906,9 +925,15 @@ var reactivarTeste = async function (req, res) {
       return res.status(400).json({ error: "Apenas contas de teste podem ser reactivadas aqui." });
     }
 
-    var dias = parseInt(req.body && req.body.dias, 10) || 7;
+    // Sem duracao manual, usa a duracao exacta do plano da subscricao.
+    var diasPlano = 0;
+    if (sub.plano_id) {
+      var planoSub = await Plano.findByPk(sub.plano_id, { transaction: t });
+      if (planoSub) diasPlano = parseInt(planoSub.duracao_dias, 10) || 0;
+    }
+    var dias = parseInt(req.body && req.body.dias, 10) || diasPlano || 7;
     dias = Math.max(1, Math.min(dias, 365));
-    var hoje = new Date().toISOString().slice(0, 10);
+    var hoje = dataLocal(new Date());
     var fim = dataAjuizada(dias);
 
     await sub.update({ estado: "Activa", data_inicio: hoje, data_fim: fim }, { transaction: t });
@@ -931,7 +956,7 @@ var reactivarTeste = async function (req, res) {
     await registar(req, "Reactivar", "plataforma/demonstracoes", "subscricao", sub.id, { dias: dias },
       "Período de teste reactivado por " + dias + " dias para " + pedido.empresa);
 
-    return res.status(200).json({ mensagem: "Conta reactivada.", dados: { data_fim: sub.data_fim, estado: sub.estado } });
+    return res.status(200).json({ mensagem: "Conta reactivada.", dados: { data_fim: sub.data_fim, estado: sub.estado, dias: dias } });
   } catch (e) {
     if (t) await t.rollback().catch(function () {});
     console.log(" Erro ao reactivar teste:", e.message);

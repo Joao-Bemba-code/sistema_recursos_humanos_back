@@ -49,7 +49,9 @@ router.post("/:id/logo", requireModuloOuRole("configuracoes", "update", "Adminis
   }
 });
 
-router.post("/:id/modelo-contrato", requireModuloOuRole("configuracoes", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
+// Modelo de contrato passou para a Gestao Documental: usa a permissao desse
+// modulo (com os perfis classicos como alternativa).
+router.post("/:id/modelo-contrato", requireModuloOuRole("documentos_colaborador", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
   try {
     var org = await Organizacao.findByPk(req.params.id);
     var podeEditar = org && (req.utilizador.super_admin || String(org.id) === String(req.utilizador.organizacao_id));
@@ -86,7 +88,7 @@ router.post("/:id/modelo-contrato", requireModuloOuRole("configuracoes", "update
   }
 });
 
-router.delete("/:id/modelo-contrato", requireModuloOuRole("configuracoes", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
+router.delete("/:id/modelo-contrato", requireModuloOuRole("documentos_colaborador", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
   try {
     var org = await Organizacao.findByPk(req.params.id);
     var podeEditar = org && (req.utilizador.super_admin || String(org.id) === String(req.utilizador.organizacao_id));

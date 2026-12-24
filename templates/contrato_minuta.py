@@ -182,10 +182,14 @@ def _substituicoes(c, col):
     if col.get("cidade"):
         residencia = residencia + ", " + col.get("cidade")
     funcao = c.get("funcao") or col.get("funcao") or "____________________________________________"
+    unidade_obj = col.get("unidade") if isinstance(col.get("unidade"), dict) else {}
+    dept_obj = col.get("departamento") if isinstance(col.get("departamento"), dict) else {}
     unidade = (
         c.get("unidade_organica")
+        or c.get("local_trabalho")
+        or unidade_obj.get("nome")
         or col.get("unidade_negocio")
-        or col.get("departamento")
+        or (dept_obj.get("nome") if dept_obj else col.get("departamento"))
         or "________________________"
     )
     cod = col.get("numero_colaborador") or col.get("codigo") or "______"

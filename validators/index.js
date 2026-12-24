@@ -1,5 +1,12 @@
 var { body, query, param, validationResult } = require("express-validator");
 
+// Normaliza o email sem alterar o endereco: so espacos e maiusculas. O
+// normalizeEmail() do express-validator removia os pontos do Gmail (ex.:
+// "nome.apelido@gmail.com" virava "nomeapelido@gmail.com") e o login falhava.
+var normalizarEmail = function (valor) {
+  return typeof valor === "string" ? valor.trim().toLowerCase() : valor;
+};
+
 var handleErrors = function (req, res, next) {
   var errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -16,7 +23,7 @@ var authValidation = [
   body("email")
     .optional()
     .isEmail().withMessage("Email inválido")
-    .normalizeEmail(),
+    .customSanitizer(normalizarEmail),
   body("username")
     .optional()
     .isLength({ min: 3, max: 50 }).withMessage("Username deve ter entre 3 e 50 caracteres")
@@ -46,7 +53,7 @@ var collaboratorValidation = [
   body("email_pessoal")
     .optional({ checkFalsy: true })
     .isEmail().withMessage("Email pessoal inválido")
-    .normalizeEmail(),
+    .customSanitizer(normalizarEmail),
   body("nif")
     .optional({ checkFalsy: true })
     .isLength({ min: 9, max: 20 }).withMessage("NIF inválido"),
@@ -84,7 +91,7 @@ var organizationValidation = [
   body("email")
     .optional()
     .isEmail().withMessage("Email inválido")
-    .normalizeEmail(),
+    .customSanitizer(normalizarEmail),
   handleErrors,
 ];
 
