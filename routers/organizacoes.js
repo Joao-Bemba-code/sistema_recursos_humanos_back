@@ -2,6 +2,7 @@ var express = require("express");
 var router = express.Router();
 var organizacaoController = require("../controllers/organizacaoController");
 var { requireModuloOuRole, requireSuperAdmin } = require("../protect/rbac");
+var { exigirModuloPlano } = require("../protect/planoModulos");
 var { Organizacao } = require("../models");
 var { guardarFicheiro, urlDoFicheiro, apagarFicheiroDeUrl } = require("../helpers/ficheiros");
 
@@ -12,10 +13,10 @@ var { guardarFicheiro, urlDoFicheiro, apagarFicheiroDeUrl } = require("../helper
 router.get("/", requireModuloOuRole("configuracoes", "read", "Administrador Geral", "Director Geral"), organizacaoController.list);
 router.get("/:id", requireModuloOuRole("configuracoes", "read", "Administrador Geral", "Director Geral"), organizacaoController.getById);
 router.post("/", requireSuperAdmin, organizacaoController.create);
-router.put("/:id", requireModuloOuRole("configuracoes", "update", "Administrador Geral", "Director Geral"), organizacaoController.update);
+router.put("/:id", exigirModuloPlano("configuracoes"), requireModuloOuRole("configuracoes", "update", "Administrador Geral", "Director Geral"), organizacaoController.update);
 router.delete("/:id", requireSuperAdmin, organizacaoController.remove);
 
-router.post("/:id/logo", requireModuloOuRole("configuracoes", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
+router.post("/:id/logo", exigirModuloPlano("configuracoes"), requireModuloOuRole("configuracoes", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
   try {
     var org = await Organizacao.findByPk(req.params.id);
     // So o dono da organizacao (ou o super-admin) pode trocar o logo.
@@ -51,7 +52,7 @@ router.post("/:id/logo", requireModuloOuRole("configuracoes", "update", "Adminis
 
 // Modelo de contrato passou para a Gestao Documental: usa a permissao desse
 // modulo (com os perfis classicos como alternativa).
-router.post("/:id/modelo-contrato", requireModuloOuRole("documentos_colaborador", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
+router.post("/:id/modelo-contrato", exigirModuloPlano("documentos_colaborador"), requireModuloOuRole("documentos_colaborador", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
   try {
     var org = await Organizacao.findByPk(req.params.id);
     var podeEditar = org && (req.utilizador.super_admin || String(org.id) === String(req.utilizador.organizacao_id));
@@ -88,7 +89,7 @@ router.post("/:id/modelo-contrato", requireModuloOuRole("documentos_colaborador"
   }
 });
 
-router.delete("/:id/modelo-contrato", requireModuloOuRole("documentos_colaborador", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
+router.delete("/:id/modelo-contrato", exigirModuloPlano("documentos_colaborador"), requireModuloOuRole("documentos_colaborador", "update", "Administrador Geral", "Director Geral"), async function (req, res) {
   try {
     var org = await Organizacao.findByPk(req.params.id);
     var podeEditar = org && (req.utilizador.super_admin || String(org.id) === String(req.utilizador.organizacao_id));

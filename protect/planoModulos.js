@@ -1,5 +1,10 @@
-var { Subscricao, Plano } = require("../models");
 var { MODULOS_SISTEMA } = require("./rbac");
+var {
+  carregarSubscricoes,
+  escolherSubscricao,
+  temTesteBloqueado,
+  hojeLocal,
+} = require("../helpers/subscricao");
 
 var CHAVES = MODULOS_SISTEMA.map(function (m) { return m.chave; });
 var NOMES = {};
@@ -20,16 +25,19 @@ var normalizarModulos = function (valor) {
 
 // Devolve null quando nao ha restricao (sem subscricao/plano, ou plano sem
 // modulos marcados = todos os modulos). Caso contrario devolve as chaves dos
-// modulos incluidos no plano activo da organizacao.
+// modulos incluidos no plano activo da organizacao. Um teste expirado ou
+// cancelado sem subscricao paga activa nao liberta modulos (devolve []).
 var modulosDoPlano = async function (organizacao_id) {
   if (!organizacao_id) return null;
   try {
-    var sub = await Subscricao.findOne({
-      where: { organizacao_id: organizacao_id, estado: "Activa" },
-      order: [["data_fim", "DESC"]],
-      include: [{ model: Plano, as: "plano" }],
-    });
-    if (!sub || !sub.plano) return null;
+    var subs = await carregarSubscricoes(organizacao_id);
+    var hoje = hojeLocal();
+    var sub = escolherSubscricao(subs, hoje);
+    if (!sub) {
+      if (temTesteBloqueado(subs, hoje)) return [];
+      return null;
+    }
+    if (!sub.plano) return null;
     var mods = normalizarModulos(sub.plano.modulos);
     if (mods.length === 0) return null;
     return mods;

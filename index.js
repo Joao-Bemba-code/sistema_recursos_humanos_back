@@ -203,7 +203,9 @@ app.use("/api/perfis", authenticate, exigirModuloPlano("utilizadores"), perfilRo
 app.use("/api/plataforma", plataformaRoutes);
 app.use("/api/auditoria", auditoriaRoutes);
 app.use("/api/planos", planoRoutes);
-app.use("/api/organizacoes", authenticate, exigirModuloPlano("configuracoes"), organizacaoRoutes);
+// As rotas de organizacoes aplicam o plano por rota: o GET e identidade da
+// propria org (usado por varios modulos) e as escritas exigem "configuracoes".
+app.use("/api/organizacoes", authenticate, organizacaoRoutes);
 app.use("/api/colaboradores", authenticate, exigirModuloPlano("colaboradores"), colaboradorRoutes);
 app.use("/api/departamentos", authenticate, exigirModuloPlano("departamentos"), departamentoRoutes);
 app.use("/api/seccoes", authenticate, exigirModuloPlano("departamentos"), seccaoRoutes);
@@ -212,7 +214,7 @@ app.use("/api/contratos", authenticate, exigirModuloPlano("contratos"), contrato
 app.use("/api/upload", uploadRoutes);
 app.use("/api/ferias", authenticate, exigirModuloPlano("ferias"), feriasRoutes);
 app.use("/api/assiduidade", authenticate, exigirModuloPlano("assiduidade"), assiduidadeRoutes);
-app.use("/api/banco-horas", authenticate, bancoHorasRoutes);
+app.use("/api/banco-horas", authenticate, exigirModuloPlano("assiduidade"), bancoHorasRoutes);
 app.use("/api/formacao", authenticate, exigirModuloPlano("formacao"), formacaoRoutes);
 app.use("/api/avaliacao", authenticate, exigirModuloPlano("avaliacao"), avaliacaoRoutes);
 app.use("/api/folha-salarial", authenticate, exigirModuloPlano("folha_salarial"), folhaSalarialRoutes);
@@ -225,15 +227,15 @@ app.use("/api/excel", authenticate, excelRoutes);
 app.use("/api/ocorrencias", authenticate, exigirModuloPlano("advertencias"), ocorrenciaRoutes);
 app.use("/api/processos-disciplinares", authenticate, exigirModuloPlano("processos_disciplinares"), processosDisciplinaresRoutes);
 app.use("/api/comunicados", authenticate, exigirModuloPlano("comunicados"), comunicacaoRoutes);
-app.use("/api/creditos", authenticate, creditoRoutes);
+app.use("/api/creditos", authenticate, exigirModuloPlano("creditos"), creditoRoutes);
 app.use("/api/biometro", biometroRoutes);
 app.use("/api/feriados", authenticate, feriadoRoutes);
 app.use("/api/escalas", authenticate, exigirModuloPlano("assiduidade"), escalaRoutes);
 app.use("/api/ficheiros", ficheiroRoutes);
 app.use("/api/tarefas", authenticate, exigirModuloPlano("tarefas"), tarefaRoutes);
-app.use("/api/chat", authenticate, chatRoutes);
-app.use("/api/chat/chamadas", authenticate, require("./routers/chamadas"));
-app.use("/api/atividades", authenticate, atividadeRoutes);
+app.use("/api/chat", authenticate, exigirModuloPlano("mensagens"), chatRoutes);
+app.use("/api/chat/chamadas", authenticate, exigirModuloPlano("mensagens"), require("./routers/chamadas"));
+app.use("/api/atividades", authenticate, exigirModuloPlano("atividades"), atividadeRoutes);
 app.use("/api/documentos", authenticate, exigirModuloPlano("documentos_colaborador"), documentoRoutes);
 app.use("/api/mapa-assiduidade", authenticate, exigirModuloPlano("assiduidade"), mapaAssiduidadeRoutes);
 

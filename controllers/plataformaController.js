@@ -712,13 +712,21 @@ var converterDemonstracao = async function (req, res) {
       }
     } else {
       plano = await Plano.findOne({ where: { nome: "Teste (7 dias)", activo: true }, transaction: t });
+      // Sem plano escolhido e sem o plano padrao de teste activo, nao se cria
+      // uma subscricao sem plano (que ficaria sem limite de utilizadores e sem
+      // restricao de modulos). O suporte tem de escolher um plano activo.
+      if (!plano) {
+        await t.rollback();
+        t = null;
+        return res.status(400).json({ error: "O plano de teste padrão não está disponível. Seleccione um plano activo para converter o pedido." });
+      }
     }
 
     // Duracao manual (corpo.dias) so conta quando enviada; caso contrario
-    // vale a duracao exacta do plano escolhido (ou 7 dias sem plano).
+    // vale a duracao exacta do plano escolhido.
     var dias = (isFinite(diasPedido) && diasPedido > 0)
       ? diasPedido
-      : ((plano ? parseInt(plano.duracao_dias, 10) : 0) || 7);
+      : (parseInt(plano.duracao_dias, 10) || 7);
     dias = Math.max(1, Math.min(dias, 365));
 
     var emailAdmin = textoLimpo(corpo.email_admin || pedido.email || "", 150).toLowerCase();

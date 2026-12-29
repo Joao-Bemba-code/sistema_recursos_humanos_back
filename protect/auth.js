@@ -1,6 +1,7 @@
 var jwt = require("jsonwebtoken");
 var { Utilizador, Perfil, Organizacao } = require("../models");
 var { prepararUtilizador } = require("./rbac");
+var subscricaoHelper = require("../helpers/subscricao");
 
 var authenticate = async (req, res, next) => {
   try {
@@ -52,6 +53,21 @@ var authenticate = async (req, res, next) => {
     // O super-admin nao tem organizacao, por isso nao e afectado.
     if (utilizador.organizacao && utilizador.organizacao.activo === false) {
       return res.status(403).json({ error: "Organização desactivada. Contacte o suporte." });
+    }
+
+    // Conta de teste expirada: bloqueia tambem sessoes ja abertas com um token
+    // ainda valido, para o fim do periodo de teste ser aplicado de imediato.
+    if (!utilizador.super_admin && utilizador.organizacao_id) {
+      try {
+        if (await subscricaoHelper.testeExpirado(utilizador.organizacao_id)) {
+          return res.status(403).json({
+            error: "O período de teste terminou. Contacte o suporte para reactivar a conta.",
+            teste_expirado: true,
+          });
+        }
+      } catch (eTeste) {
+        console.log(" Aviso: nao foi possivel verificar o periodo de teste:", eTeste.message);
+      }
     }
 
     // Palavra-passe marcada para troca: so passa o perfil e a troca em si.

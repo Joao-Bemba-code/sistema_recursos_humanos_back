@@ -16,10 +16,24 @@ var numero = function (valor, omissao) {
   return Math.round(n * 100) / 100;
 };
 
+// Aceita apenas inteiros positivos reais (numero inteiro ou texto so com
+// digitos). "abc", "12abc", "2.5" ou "1e3" sao rejeitados em vez de virarem
+// silenciosamente um limite diferente (ou sem limite).
 var inteiroPositivo = function (valor) {
-  var n = parseInt(valor, 10);
+  if (typeof valor === "number") {
+    if (!isFinite(valor) || Math.floor(valor) !== valor || valor < 1) return null;
+    return valor;
+  }
+  if (typeof valor !== "string") return null;
+  var s = valor.trim();
+  if (!/^\d+$/.test(s)) return null;
+  var n = parseInt(s, 10);
   if (!isFinite(n) || n < 1) return null;
   return n;
+};
+
+var vazioOuNulo = function (valor) {
+  return valor === null || valor === undefined || (typeof valor === "string" && valor.trim() === "");
 };
 
 // Mantem apenas os modulos conhecidos do sistema, sem duplicados.
@@ -52,10 +66,10 @@ var validar = function (corpo, parcial) {
   if (corpo.preco_mensal !== undefined && (!isFinite(Number(corpo.preco_mensal)) || Number(corpo.preco_mensal) < 0)) {
     erros.push("O preço não pode ser negativo.");
   }
-  if (corpo.duracao_dias !== undefined && (!isFinite(parseInt(corpo.duracao_dias, 10)) || parseInt(corpo.duracao_dias, 10) < 1)) {
+  if (corpo.duracao_dias !== undefined && inteiroPositivo(corpo.duracao_dias) === null) {
     erros.push("A duração deve ser pelo menos 1 dia.");
   }
-  if (corpo.max_utilizadores !== undefined && corpo.max_utilizadores !== null && corpo.max_utilizadores !== "" && parseInt(corpo.max_utilizadores, 10) < 1) {
+  if (corpo.max_utilizadores !== undefined && !vazioOuNulo(corpo.max_utilizadores) && inteiroPositivo(corpo.max_utilizadores) === null) {
     erros.push("O máximo de utilizadores deve ser pelo menos 1 (ou vazio para sem limite).");
   }
   return erros;
@@ -72,9 +86,9 @@ var dadosDoPlano = function (corpo) {
   if (corpo.subtitulo !== undefined) dados.subtitulo = corpo.subtitulo ? texto(corpo.subtitulo, 150) : null;
   if (corpo.descricao !== undefined) dados.descricao = corpo.descricao ? texto(corpo.descricao, 4000) : null;
   if (corpo.preco_mensal !== undefined) dados.preco_mensal = numero(corpo.preco_mensal, 0);
-  if (corpo.duracao_dias !== undefined) dados.duracao_dias = Math.min(parseInt(corpo.duracao_dias, 10) || 30, 3650);
+  if (corpo.duracao_dias !== undefined) dados.duracao_dias = Math.min(inteiroPositivo(corpo.duracao_dias) || 30, 3650);
   if (corpo.max_utilizadores !== undefined) {
-    dados.max_utilizadores = corpo.max_utilizadores === "" || corpo.max_utilizadores === null
+    dados.max_utilizadores = vazioOuNulo(corpo.max_utilizadores)
       ? null
       : inteiroPositivo(corpo.max_utilizadores);
   }

@@ -1,6 +1,8 @@
 var { Op } = require("sequelize");
 var { validarForcaSenha } = require("../helpers/password");
-var { sequelize, Utilizador, Perfil, Organizacao, Colaborador, Subscricao, Plano } = require("../models");
+var { sequelize, Utilizador, Perfil, Organizacao, Colaborador } = require("../models");
+var { verificarLimitePlano } = require("../helpers/limitePlano");
+var { nivelEfetivo, validarPerfis } = require("../helpers/perfis");
 
 var montarPerfis = function (utilizador) {
   var lista = [];
@@ -13,25 +15,6 @@ var montarPerfis = function (utilizador) {
 
 var ORG_INEXISTENTE = "00000000-0000-0000-0000-000000000000";
 
-// Limite de utilizadores do plano activo da organizacao (se existir).
-// Devolve a mensagem de erro quando o limite foi atingido, ou null.
-var verificarLimitePlano = async function (organizacaoId, transaction) {
-  if (!organizacaoId) return null;
-  var extra = transaction ? { transaction: transaction } : {};
-  var sub = await Subscricao.findOne(Object.assign({
-    where: { organizacao_id: organizacaoId, estado: "Activa" },
-    order: [["data_fim", "DESC"]],
-    include: [{ model: Plano, as: "plano" }],
-  }, extra));
-  var max = sub && sub.plano ? parseInt(sub.plano.max_utilizadores, 10) : 0;
-  if (!max || max < 1) return null;
-  var total = await Utilizador.count(Object.assign({ where: { organizacao_id: organizacaoId, super_admin: false } }, extra));
-  if (total >= max) {
-    return "Limite de " + max + " utilizador(es) do plano '" + (sub.plano.nome || "actual") + "' atingido. Active um plano superior para adicionar mais contas.";
-  }
-  return null;
-};
-
 // Super-admin da plataforma pode gerir qualquer conta; os restantes so contas
 // da propria organizacao. Sem organizacao na sessao nao encontra nada.
 var escopoUtilizador = function (req, id) {
@@ -40,6 +23,19 @@ var escopoUtilizador = function (req, id) {
     where.organizacao_id = req.organizacao_id || ORG_INEXISTENTE;
   }
   return where;
+};
+
+// Inclui os perfis do alvo para comparar o nivel efetivo com o de quem gere.
+var incluirPerfisAlvo = [
+  { model: Perfil, as: "perfil" },
+  { model: Perfil, as: "perfis_extra" },
+];
+
+// Um gestor de organizacao nunca pode alterar/bloquear/remover uma conta de
+// nivel superior ao seu (ex.: um gestor de RH nao pode mexer no administrador).
+var podeGerirAlvo = function (req, alvo) {
+  if (req.utilizador && req.utilizador.super_admin) return true;
+  return nivelEfetivo(alvo) <= nivelEfetivo(req.utilizador);
 };
 
 var list = async function (req, res) {
@@ -318,6 +314,12 @@ var create = async function (req, res) {
     var perfilPrincipal = perfisSelecionados.length > 0 ? perfisSelecionados[0] : null;
     var perfisExtras = perfisSelecionados.slice(1);
 
+    // Os perfis tem de existir e nao podem ter nivel superior ao de quem cria.
+    var validacaoPerfis = await validarPerfis(req.utilizador, perfisSelecionados);
+    if (validacaoPerfis.erro) {
+      return res.status(validacaoPerfis.status || 400).json({ error: validacaoPerfis.erro });
+    }
+
     // Bloqueia a organizacao durante a verificacao do limite do plano e a
     // criacao da conta, para dois pedidos em simultaneo nao ultrapassarem o limite.
     if (req.organizacao_id && !(req.utilizador && req.utilizador.super_admin)) {
@@ -388,9 +390,12 @@ var bloqueio = async function (req, res) {
     var pedido = req.body || {};
     var bloquear = pedido.bloqueado === true || pedido.bloqueado === "true" || pedido.bloqueado === 1;
 
-    var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id) });
+    var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id), include: incluirPerfisAlvo });
     if (!utilizador) {
       return res.status(404).json({ error: "Utilizador não encontrado" });
+    }
+    if (!podeGerirAlvo(req, utilizador)) {
+      return res.status(403).json({ error: "Não pode gerir uma conta de nível superior ao seu." });
     }
 
     var dados = { bloqueado: bloquear };
@@ -419,10 +424,13 @@ var bloqueio = async function (req, res) {
 var update = async function (req, res) {
   try {
     var { id } = req.params;
-    var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id) });
+    var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id), include: incluirPerfisAlvo });
 
     if (!utilizador) {
       return res.status(404).json({ error: "Utilizador não encontrado" });
+    }
+    if (!podeGerirAlvo(req, utilizador)) {
+      return res.status(403).json({ error: "Não pode gerir uma conta de nível superior ao seu." });
     }
 
     var camposPermitidos = ["nome_completo", "email", "username", "telefone", "perfil_id", "activo", "bloqueado"];
@@ -456,12 +464,25 @@ var update = async function (req, res) {
     }
 
     // Perfis (principal + adicionais)
+    var perfisParaValidar = null;
+    var perfisSelecionados = null;
     if (Array.isArray(req.body.perfil_ids)) {
-      var perfisSelecionados = req.body.perfil_ids.filter(Boolean).map(String);
+      perfisSelecionados = req.body.perfil_ids.filter(Boolean).map(String);
       var corpoPerfilId = req.body.perfil_id;
       if (corpoPerfilId && perfisSelecionados.indexOf(String(corpoPerfilId)) === -1) {
         perfisSelecionados.unshift(String(corpoPerfilId));
       }
+      perfisParaValidar = perfisSelecionados;
+    } else if (req.body.perfil_id !== undefined) {
+      perfisParaValidar = req.body.perfil_id ? [String(req.body.perfil_id)] : [];
+    }
+    if (perfisParaValidar !== null) {
+      var validacaoPerfis = await validarPerfis(req.utilizador, perfisParaValidar);
+      if (validacaoPerfis.erro) {
+        return res.status(validacaoPerfis.status || 400).json({ error: validacaoPerfis.erro });
+      }
+    }
+    if (perfisSelecionados !== null) {
       if (perfisSelecionados.length === 0) {
         dadosActualizar.perfil_id = null;
         await utilizador.setPerfis_extra([]);
@@ -512,10 +533,13 @@ var update = async function (req, res) {
 var remove = async function (req, res) {
   try {
     var { id } = req.params;
-    var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id) });
+    var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id), include: incluirPerfisAlvo });
 
     if (!utilizador) {
       return res.status(404).json({ error: "Utilizador não encontrado" });
+    }
+    if (!podeGerirAlvo(req, utilizador)) {
+      return res.status(403).json({ error: "Não pode gerir uma conta de nível superior ao seu." });
     }
 
     if (utilizador.id === req.utilizador.id) {

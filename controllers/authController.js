@@ -1,10 +1,13 @@
 var jwt = require("jsonwebtoken");
 var { Op } = require("sequelize");
-var { Utilizador, Perfil, Organizacao, Colaborador, Subscricao } = require("../models");
+var { sequelize, Utilizador, Perfil, Organizacao, Colaborador } = require("../models");
 var { prepararUtilizador, fundirPermissoes, normalizarPermissoesSistema } = require("../protect/rbac");
 var { modulosDoPlano } = require("../protect/planoModulos");
 
 var { validarForcaSenha } = require("../helpers/password");
+var { verificarLimitePlano } = require("../helpers/limitePlano");
+var { validarPerfis } = require("../helpers/perfis");
+var subscricaoHelper = require("../helpers/subscricao");
 
 // Tentativas falhadas seguidas antes de um bloqueio TEMPORARIO. O bloqueio
 // permanente fica reservado ao administrador (campo "bloqueado").
@@ -12,26 +15,16 @@ var MAX_TENTATIVAS = 5;
 var MINUTOS_BLOQUEIO = 15;
 
 // Contas criadas a partir de demonstracoes tem uma subscricao de Teste.
-// Quando a data fim passa, a conta fica bloqueada ate o suporte a reactivar.
+// Quando a data fim passa, a conta fica bloqueada ate o suporte a reactivar,
+// mesmo que a subscricao ja tenha sido marcada como Expirada num login anterior.
 // O teste e ignorado se a tabela ainda nao existir (bases antigas).
 var testeExpirado = async function (utilizador) {
   if (!utilizador || !utilizador.organizacao_id || utilizador.super_admin) return false;
   try {
-    var sub = await Subscricao.findOne({
-      where: { organizacao_id: utilizador.organizacao_id, tipo: "Teste", estado: "Activa" },
-      order: [["data_fim", "DESC"]],
-    });
-    if (!sub) return false;
-    var hoje = new Date();
-    hoje.setHours(0, 0, 0, 0);
-    if (new Date(sub.data_fim) < hoje) {
-      await sub.update({ estado: "Expirada" });
-      return true;
-    }
+    return await subscricaoHelper.testeExpirado(utilizador.organizacao_id);
   } catch (e) {
     return false;
   }
-  return false;
 };
 
 // O login precisa de perfil, perfis extra e organizacao. Em bases migradas ou
@@ -275,6 +268,7 @@ var login = async function (req, res) {
 };
 
 var register = async function (req, res) {
+  var t = null;
   try {
     var { nome_completo, email, username, password, telefone, organizacao_id, perfil_id } = req.body;
 
@@ -309,16 +303,50 @@ var register = async function (req, res) {
     if (!orgId) {
       return res.status(400).json({ error: "Indique a organização do novo utilizador" });
     }
-    var orgDestino = await Organizacao.findByPk(orgId);
-    if (!orgDestino || orgDestino.activo === false) {
-      return res.status(404).json({ error: "Organização não encontrada ou desactivada" });
-    }
 
+    // O perfil escolhido tem de existir e nao pode ter nivel superior ao de
+    // quem cria a conta (evita promocao a administrador por gestores de RH).
     var perfil = null;
     if (perfil_id) {
-      perfil = await Perfil.findByPk(perfil_id);
+      var validacaoPerfil = await validarPerfis(req.utilizador, [perfil_id]);
+      if (validacaoPerfil.erro) {
+        return res.status(validacaoPerfil.status || 400).json({ error: validacaoPerfil.erro });
+      }
+      perfil = validacaoPerfil.perfis[0];
     } else {
       perfil = await Perfil.findOne({ where: { nome: "Colaborador" } });
+      if (perfil) {
+        var validacaoPadrao = await validarPerfis(req.utilizador, [perfil.id]);
+        if (validacaoPadrao.erro) {
+          return res.status(validacaoPadrao.status || 403).json({ error: validacaoPadrao.erro });
+        }
+      }
+    }
+
+    // O registo tambem respeita o limite de utilizadores do plano da organizacao
+    // (o super-admin da plataforma nao e limitado, tal como na gestao de utilizadores).
+    // A organizacao fica bloqueada durante a verificacao e a criacao para dois
+    // registos em simultaneo nao ultrapassarem o limite.
+    var orgDestino = null;
+    if (!souSuperAdmin) {
+      t = await sequelize.transaction();
+      orgDestino = await Organizacao.findByPk(orgId, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!orgDestino || orgDestino.activo === false) {
+        await t.rollback();
+        t = null;
+        return res.status(404).json({ error: "Organização não encontrada ou desactivada" });
+      }
+      var erroLimite = await verificarLimitePlano(orgId, t);
+      if (erroLimite) {
+        await t.rollback();
+        t = null;
+        return res.status(403).json({ error: erroLimite });
+      }
+    } else {
+      orgDestino = await Organizacao.findByPk(orgId);
+      if (!orgDestino || orgDestino.activo === false) {
+        return res.status(404).json({ error: "Organização não encontrada ou desactivada" });
+      }
     }
 
     var novoUtilizador = await Utilizador.create({
@@ -330,7 +358,12 @@ var register = async function (req, res) {
       organizacao_id: orgId,
       perfil_id: perfil ? perfil.id : null,
       must_change_password: true,
-    });
+    }, t ? { transaction: t } : {});
+
+    if (t) {
+      await t.commit();
+      t = null;
+    }
 
     var completo = await encontrarUtilizadorLogin({ id: novoUtilizador.id });
 
@@ -342,6 +375,7 @@ var register = async function (req, res) {
       utilizador: await serializarUtilizador(completo),
     });
   } catch (e) {
+    if (t) await t.rollback().catch(function () {});
     console.log("Erro no register:", e.message);
     return res.status(500).json({ error: "Erro interno do servidor" });
   }
