@@ -415,7 +415,8 @@ test("plataforma: lista utilizadores de uma organizacao sem dados sensiveis", as
     await plataformaController.listarUtilizadores(fakeReq({ params: { id: "org-A" } }), res);
     assert.equal(res.statusCode, 200);
     assert.deepEqual(consulta.where, { organizacao_id: "org-A", super_admin: false });
-    assert.deepEqual(consulta.attributes, ["id", "nome_completo", "email", "username", "activo", "bloqueado", "must_change_password"]);
+    assert.deepEqual(consulta.attributes, ["id", "nome_completo", "email", "username", "activo", "bloqueado", "must_change_password",
+      "email_verificado", "email_verificado_em", "email_verificacao_obrigatoria", "dois_fatores_activo", "ultimo_login"]);
     assert.equal(res.body.dados.utilizadores.length, 1);
   });
 

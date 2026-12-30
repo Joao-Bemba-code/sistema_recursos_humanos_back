@@ -1786,6 +1786,249 @@ var migrations = async function () {
     // Coluna de ligacao entre pedido de demonstracao e subscricao ja existe
     // em subscricoes; nada a adicionar em pedidos_demonstracao.
 
+    // ==================== SUPORTE (chat de ajuda) ====================
+    // Base de conhecimento, conversas do widget, mensagens e tickets.
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `suporte_artigos` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`titulo` VARCHAR(200) NOT NULL, " +
+      "`categoria` VARCHAR(100) NULL, " +
+      "`palavras_chave` VARCHAR(500) NULL, " +
+      "`conteudo` TEXT NOT NULL, " +
+      "`publico` TINYINT(1) NOT NULL DEFAULT 1, " +
+      "`activo` TINYINT(1) NOT NULL DEFAULT 1, " +
+      "`ordem` INT NOT NULL DEFAULT 0, " +
+      "`criado_por` CHAR(36) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `suporte_artigos_activo_idx` (`activo`, `publico`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `suporte_conversas` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`token` VARCHAR(80) NOT NULL, " +
+      "`origem` VARCHAR(30) NOT NULL DEFAULT 'landing', " +
+      "`estado` ENUM('bot','aberto','respondido','fechado') NOT NULL DEFAULT 'bot', " +
+      "`utilizador_id` CHAR(36) NULL, " +
+      "`organizacao_id` CHAR(36) NULL, " +
+      "`nome_contacto` VARCHAR(200) NULL, " +
+      "`email_contacto` VARCHAR(200) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "UNIQUE KEY `suporte_conversas_token_unique` (`token`), " +
+      "KEY `suporte_conversas_estado_idx` (`estado`), " +
+      "KEY `suporte_conversas_org_idx` (`organizacao_id`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `suporte_mensagens` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`conversa_id` CHAR(36) NOT NULL, " +
+      "`autor` ENUM('visitante','bot','equipa','sistema') NOT NULL, " +
+      "`texto` TEXT NOT NULL, " +
+      "`artigo_id` CHAR(36) NULL, " +
+      "`utilizador_id` CHAR(36) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `suporte_mensagens_conversa_idx` (`conversa_id`, `createdAt`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `suporte_tickets` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`conversa_id` CHAR(36) NOT NULL, " +
+      "`assunto` VARCHAR(200) NOT NULL, " +
+      "`estado` ENUM('Aberto','Em andamento','Respondido','Fechado') NOT NULL DEFAULT 'Aberto', " +
+      "`prioridade` ENUM('Baixa','Normal','Alta') NOT NULL DEFAULT 'Normal', " +
+      "`origem` VARCHAR(30) NULL, " +
+      "`organizacao_id` CHAR(36) NULL, " +
+      "`utilizador_id` CHAR(36) NULL, " +
+      "`nome_contacto` VARCHAR(200) NULL, " +
+      "`email_contacto` VARCHAR(200) NULL, " +
+      "`artigo_id` CHAR(36) NULL, " +
+      "`respondido_em` DATETIME NULL, " +
+      "`fechado_em` DATETIME NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "KEY `suporte_tickets_estado_idx` (`estado`), " +
+      "KEY `suporte_tickets_conversa_idx` (`conversa_id`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabelas de suporte garantidas!");
+
+    // Artigos iniciais da base de conhecimento (idempotente). Partem das
+    // perguntas frequentes da landing page e podem ser editados no painel de
+    // suporte; os que ja existem (pelo id) nunca sao substituidos.
+    var artigosIniciais = [
+      {
+        id: "a0000000-0000-4000-8000-000000000001",
+        titulo: "O que é o SGHR?",
+        categoria: "Geral",
+        palavras_chave: "sghr, sistema, software, recursos humanos, rh, plataforma, gestao de pessoas, o que e",
+        conteudo: "O SGHR é um sistema de gestão de recursos humanos para organizações. Reúne num só lugar pedidos, férias, assiduidade, formação, avaliação, documentos, comunicados e relatórios, com acessos definidos por perfil e por organização.",
+        ordem: 1,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000002",
+        titulo: "Preciso de instalar algum programa?",
+        categoria: "Geral",
+        palavras_chave: "instalar, instalacao, programa, aplicacao, navegador, browser, computador, acesso",
+        conteudo: "Não. O SGHR funciona no navegador (no computador ou no telemóvel), por isso não é preciso instalar nenhum programa. Basta ter acesso à internet e abrir a página do SGHR.",
+        ordem: 2,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000003",
+        titulo: "Posso gerir várias empresas?",
+        categoria: "Organizações",
+        palavras_chave: "varias empresas, multi-organizacao, organizacoes, empresas, multiempresa, grupo, filiais, varias contas",
+        conteudo: "Sim. O SGHR é multi-organização: é possível gerir várias empresas na mesma plataforma, com a informação, os utilizadores e as permissões de cada uma completamente separados.",
+        ordem: 3,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000004",
+        titulo: "Os colaboradores conseguem ver os dados uns dos outros?",
+        categoria: "Segurança e acessos",
+        palavras_chave: "dados, privacidade, permissoes, perfil, acessos, seguranca, colegas, ver dados, confidencial",
+        conteudo: "Os acessos são definidos por perfil: cada pessoa vê apenas a informação necessária à sua função. Um colaborador comum não consegue ver dados de outros colaboradores que não lhe digam respeito.",
+        ordem: 4,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000005",
+        titulo: "Funciona com relógio biométrico?",
+        categoria: "Assiduidade",
+        palavras_chave: "relogio, biometrico, biometria, ponto, picagem, assiduidade, equipamento, integracao, zkteco",
+        conteudo: "O SGHR pode receber dados de relógios biométricos compatíveis para alimentar a assiduidade e reduzir erros de introdução. A equipa SGHR ajuda a confirmar se o equipamento da sua organização é compatível.",
+        ordem: 5,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000006",
+        titulo: "Os documentos são gerados automaticamente?",
+        categoria: "Documentos",
+        palavras_chave: "documentos, documento, carta, declaracao, pdf, modelo, modelos, template, gerar, contrato",
+        conteudo: "Sim. É possível gerar cartas, declarações, fichas e outros documentos a partir de modelos, prontos para rever e exportar em PDF, sem começar do zero.",
+        ordem: 6,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000007",
+        titulo: "Como começo a usar o SGHR?",
+        categoria: "Planos e contratação",
+        palavras_chave: "comecar, comeco, demonstracao, teste, teste gratis, conta, aderir, contratar, plano, planos, preco, precos, custo, valor",
+        conteudo: "O primeiro passo é pedir uma demonstração através do formulário na página inicial. A equipa SGHR conhece a sua realidade, apresenta os módulos relevantes e ajuda a criar a conta, incluindo um período de teste.",
+        ordem: 7,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000008",
+        titulo: "Esqueci-me da palavra-passe. O que faço?",
+        categoria: "Acessos",
+        palavras_chave: "senha, palavra-passe, password, recuperar, esqueci, login, entrar, acesso, conta bloqueada",
+        conteudo: "Peça ao administrador da sua organização para repor a sua palavra-passe. Se não conseguir contactar o administrador, abra um ticket neste chat ou fale com a equipa SGHR para obter ajuda.",
+        ordem: 8,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000009",
+        titulo: "O SGHR funciona no telemóvel?",
+        categoria: "Geral",
+        palavras_chave: "telemovel, celular, mobile, aplicacao movel, smartphone, tablet, ios, android",
+        conteudo: "Sim. O SGHR foi pensado para funcionar no navegador do computador e do telemóvel, com ecrãs adaptados. Não é necessário instalar uma aplicação.",
+        ordem: 9,
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000010",
+        titulo: "Para que serve o Portal do Colaborador?",
+        categoria: "Funcionalidades",
+        palavras_chave: "portal, colaborador, pedidos, ferias, faltas, justificacao, ausencia, solicitar, pedir ferias, comprovativo",
+        conteudo: "O Portal do Colaborador é a área do trabalhador no SGHR. Aí pode enviar e acompanhar pedidos (férias, justificações, declarações e outros), consultar o estado das aprovações e aceder aos seus documentos, de acordo com as regras definidas pela organização.",
+        ordem: 10,
+      },
+    ];
+    for (var a = 0; a < artigosIniciais.length; a++) {
+      var art = artigosIniciais[a];
+      await sequelize.query(
+        "INSERT IGNORE INTO `suporte_artigos` (`id`,`titulo`,`categoria`,`palavras_chave`,`conteudo`,`publico`,`activo`,`ordem`,`createdAt`,`updatedAt`) " +
+        "VALUES (?,?,?,?,?,1,1,?,?,?)",
+        { replacements: [art.id, art.titulo, art.categoria, art.palavras_chave, art.conteudo, art.ordem, agora, agora] }
+      );
+    }
+    console.log(" Artigos iniciais de suporte garantidos!");
+
+    // ==================== INTEGRACOES (API externa) ====================
+    // Chaves de API para outros sistemas lerem dados de uma organizacao.
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `integracao_chaves` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`organizacao_id` CHAR(36) NOT NULL, " +
+      "`nome` VARCHAR(120) NOT NULL, " +
+      "`prefixo` VARCHAR(20) NOT NULL, " +
+      "`hash_chave` VARCHAR(64) NOT NULL, " +
+      "`scopes` VARCHAR(500) NOT NULL DEFAULT 'colaboradores:ler', " +
+      "`expira_em` DATETIME NULL, " +
+      "`revogada_em` DATETIME NULL, " +
+      "`ultima_utilizacao_em` DATETIME NULL, " +
+      "`criado_por` CHAR(36) NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "UNIQUE KEY `integracao_chaves_hash_unique` (`hash_chave`), " +
+      "KEY `integracao_chaves_org_idx` (`organizacao_id`), " +
+      "KEY `integracao_chaves_prefixo_idx` (`prefixo`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela de integracao garantida!");
+
+    // ==================== VERIFICACAO DE EMAIL ====================
+    // Contas existentes ficam com email_verificacao_obrigatoria = false para
+    // nao perderem o acesso de imediato; contas novas sao criadas com true.
+    var colunasAntesEmail = await colunasDaTabela("utilizadores");
+    var tinhaEmailVerificado = !!(colunasAntesEmail && colunasAntesEmail.indexOf("email_verificado") !== -1);
+    await adicionarColuna("utilizadores", "email_verificado", "BOOLEAN NOT NULL DEFAULT false");
+    await adicionarColuna("utilizadores", "email_verificado_em", "DATETIME NULL");
+    await adicionarColuna("utilizadores", "email_verificacao_obrigatoria", "BOOLEAN NOT NULL DEFAULT false");
+    await adicionarColuna("utilizadores", "token_verificacao_email", "VARCHAR(64) NULL");
+    await adicionarColuna("utilizadores", "token_verificacao_expira", "DATETIME NULL");
+    if (!tinhaEmailVerificado) {
+      await sequelize.query("UPDATE `utilizadores` SET `email_verificado` = 1, `email_verificado_em` = NOW() WHERE `super_admin` = 1 AND `email_verificado` = 0");
+    }
+
+    // ==================== VERIFICACAO EM DOIS PASSOS (2FA) ====================
+    // Colunas na tabela utilizadores (idempotente) e tabela de dispositivos
+    // confiaveis (lembrar dispositivo por 14 dias).
+    await adicionarColuna("utilizadores", "dois_fatores_activo", "BOOLEAN NOT NULL DEFAULT false");
+    await adicionarColuna("utilizadores", "dois_fatores_segredo", "VARCHAR(500) NULL");
+    await adicionarColuna("utilizadores", "dois_fatores_pendente", "VARCHAR(500) NULL");
+    await adicionarColuna("utilizadores", "dois_fatores_pendente_em", "DATETIME NULL");
+    await adicionarColuna("utilizadores", "dois_fatores_codigos", "TEXT NULL");
+    await adicionarColuna("utilizadores", "dois_fatores_activado_em", "DATETIME NULL");
+    // Codigo OTP por email (alternativa ao codigo da aplicacao) e recuperacao
+    // de palavra-passe por email (tokens guardados apenas como hash).
+    await adicionarColuna("utilizadores", "dois_fatores_email_codigo", "VARCHAR(64) NULL");
+    await adicionarColuna("utilizadores", "dois_fatores_email_expira", "DATETIME NULL");
+    await adicionarColuna("utilizadores", "dois_fatores_email_tentativas", "INTEGER NOT NULL DEFAULT 0");
+    await adicionarColuna("utilizadores", "dois_fatores_email_envio_em", "DATETIME NULL");
+    await adicionarColuna("utilizadores", "token_recuperacao_hash", "VARCHAR(64) NULL");
+    await adicionarColuna("utilizadores", "token_recuperacao_expira", "DATETIME NULL");
+
+    await sequelize.query(
+      "CREATE TABLE IF NOT EXISTS `dispositivos_confiaveis` (" +
+      "`id` CHAR(36) NOT NULL, " +
+      "`utilizador_id` CHAR(36) NOT NULL, " +
+      "`nome` VARCHAR(160) NULL, " +
+      "`hash_token` VARCHAR(64) NOT NULL, " +
+      "`expira_em` DATETIME NOT NULL, " +
+      "`ultima_utilizacao_em` DATETIME NULL, " +
+      "`createdAt` DATETIME NOT NULL, " +
+      "`updatedAt` DATETIME NOT NULL, " +
+      "PRIMARY KEY (`id`), " +
+      "UNIQUE KEY `dispositivos_confiaveis_hash_unique` (`hash_token`), " +
+      "KEY `dispositivos_confiaveis_utilizador_idx` (`utilizador_id`)" +
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+    );
+    console.log(" Tabela de dispositivos confiaveis (2FA) garantida!");
+
     console.log(" Migracoes concluidas com sucesso!");
   } catch (e) {
     console.log(" Erro nas migracoes:", e.message);

@@ -2,6 +2,7 @@ var jwt = require("jsonwebtoken");
 var { Utilizador, Perfil, Organizacao } = require("../models");
 var { prepararUtilizador } = require("./rbac");
 var subscricaoHelper = require("../helpers/subscricao");
+var { exigir2fa } = require("../helpers/perfis");
 
 var authenticate = async (req, res, next) => {
   try {
@@ -80,6 +81,21 @@ var authenticate = async (req, res, next) => {
         return res.status(403).json({
           error: "É necessário alterar a palavra-passe antes de continuar.",
           must_change_password: true,
+        });
+      }
+    }
+
+    // A conta da plataforma (super-admin) e os administradores gerais das
+    // organizacoes sao obrigados a ter 2FA activo. Sem isso a sessao so serve
+    // para ver o perfil, confirmar o email, configurar/activar o 2FA e alterar
+    // a palavra-passe ou o email.
+    if (exigir2fa(utilizador) && !utilizador.dois_fatores_activo) {
+      var url2fa = String(req.originalUrl || req.url || "").split("?")[0];
+      var permitido2fa = /^\/auth\/(profile|2fa\/(configurar|activar|email\/(iniciar|confirmar))|change-password|change-email|email\/reenviar-verificacao)\/?$/.test(url2fa);
+      if (!permitido2fa) {
+        return res.status(403).json({
+          error: "Active a verificação em dois passos para continuar.",
+          requer_configurar_2fa: true,
         });
       }
     }

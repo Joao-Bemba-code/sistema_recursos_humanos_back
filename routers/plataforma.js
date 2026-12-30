@@ -2,6 +2,8 @@ var express = require("express");
 var rateLimit = require("express-rate-limit");
 var router = express.Router();
 var controller = require("../controllers/plataformaController");
+var suporte = require("../controllers/suporteController");
+var integracoes = require("../controllers/integracoesController");
 var authController = require("../controllers/authController");
 var { authenticate } = require("../protect/auth");
 var { requireSuperAdmin } = require("../protect/rbac");
@@ -54,5 +56,31 @@ router.post("/demonstracoes/:id/reactivar", limiteSensivel, requireSuperAdmin, c
 router.get("/metricas", requireSuperAdmin, controller.metricas);
 // Modulos disponiveis para configurar os planos.
 router.get("/modulos", requireSuperAdmin, controller.modulos);
+
+// Suporte: base de conhecimento (artigos) e tickets do widget de ajuda.
+router.get("/suporte/artigos", requireSuperAdmin, suporte.listarArtigosAdmin);
+router.post("/suporte/artigos", limiteSensivel, requireSuperAdmin, suporte.criarArtigo);
+router.put("/suporte/artigos/:id", limiteSensivel, requireSuperAdmin, suporte.actualizarArtigo);
+router.delete("/suporte/artigos/:id", limiteSensivel, requireSuperAdmin, suporte.eliminarArtigo);
+router.get("/suporte/tickets", requireSuperAdmin, suporte.listarTickets);
+router.get("/suporte/tickets/:id", requireSuperAdmin, suporte.obterTicket);
+router.post("/suporte/tickets/:id/mensagens", limiteSensivel, requireSuperAdmin, suporte.responderTicket);
+router.patch("/suporte/tickets/:id", limiteSensivel, requireSuperAdmin, suporte.actualizarTicket);
+router.post("/suporte/tickets/:id/artigo", limiteSensivel, requireSuperAdmin, suporte.criarArtigoDeTicket);
+
+// Integracoes: chaves de API para outros sistemas lerem colaboradores.
+router.get("/integracoes/meta", requireSuperAdmin, integracoes.meta);
+router.get("/integracoes/chaves", requireSuperAdmin, integracoes.listarChaves);
+router.post("/integracoes/chaves", limiteSensivel, requireSuperAdmin, integracoes.criarChave);
+router.delete("/integracoes/chaves/:id", limiteSensivel, requireSuperAdmin, integracoes.revogarChave);
+// A documentacao da API e restrita: o painel pede aqui um token curto (2 min)
+// para abrir o Swagger numa nova aba; o token e trocado por cookie HttpOnly.
+router.post("/integracoes/docs-token", limiteSensivel, requireSuperAdmin, integracoes.gerarTokenDocs);
+
+// Seguranca das contas: lista quem tem email por confirmar / sem 2FA e permite
+// ao dono da plataforma confirmar emails ou repor o 2FA de qualquer conta.
+router.get("/seguranca/contas", requireSuperAdmin, controller.listarContasSeguranca);
+router.post("/seguranca/contas/:utilizadorId/verificar-email", limiteSensivel, requireSuperAdmin, controller.verificarEmailConta);
+router.post("/seguranca/contas/:utilizadorId/repor-2fa", limiteSensivel, requireSuperAdmin, controller.repor2faConta);
 
 module.exports = router;

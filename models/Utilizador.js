@@ -81,6 +81,88 @@ var Utilizador = sequelize.define("Utilizador", {
     type: DataTypes.DATE,
     allowNull: true,
   },
+  // ==================== VERIFICACAO DE EMAIL ====================
+  // email_verificado: o email foi confirmado (pelo proprio utilizador ou por
+  // um administrador depois de confirmar a identidade).
+  // email_verificacao_obrigatoria: quando true, a conta so entra depois de
+  // confirmar o email. Contas antigas ficam false para nao perderem o acesso
+  // de imediato; contas novas criadas pelo sistema ficam true.
+  email_verificado: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+  },
+  email_verificado_em: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  email_verificacao_obrigatoria: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+  },
+  token_verificacao_email: {
+    type: DataTypes.STRING(64),
+    allowNull: true,
+  },
+  token_verificacao_expira: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  // ==================== VERIFICACAO EM DOIS PASSOS (2FA) ====================
+  dois_fatores_activo: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+  },
+  // Segredo TOTP cifrado (AES-256-GCM); nunca e devolvido pela API.
+  dois_fatores_segredo: {
+    type: DataTypes.STRING(500),
+    allowNull: true,
+  },
+  // Segredo temporario enquanto o utilizador configura a aplicacao (15 min).
+  dois_fatores_pendente: {
+    type: DataTypes.STRING(500),
+    allowNull: true,
+  },
+  dois_fatores_pendente_em: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  // JSON com os hashes HMAC dos codigos de recuperacao (uso unico).
+  dois_fatores_codigos: {
+    type: DataTypes.TEXT,
+    allowNull: true,
+  },
+  dois_fatores_activado_em: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  // Codigo OTP enviado por email (alternativa ao codigo da aplicacao).
+  // Guardado apenas como HMAC-SHA256; expira em 10 minutos, uso unico.
+  dois_fatores_email_codigo: {
+    type: DataTypes.STRING(64),
+    allowNull: true,
+  },
+  dois_fatores_email_expira: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  dois_fatores_email_tentativas: {
+    type: DataTypes.INTEGER,
+    defaultValue: 0,
+  },
+  dois_fatores_email_envio_em: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  // Recuperacao de palavra-passe por email (link de uso unico, 30 min).
+  // Guardado apenas o hash SHA-256 do token.
+  token_recuperacao_hash: {
+    type: DataTypes.STRING(64),
+    allowNull: true,
+  },
+  token_recuperacao_expira: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
 }, {
   tableName: "utilizadores",
   timestamps: true,
@@ -109,6 +191,16 @@ Utilizador.prototype.toJSON = function () {
   delete values.password;
   delete values.token_reset;
   delete values.token_reset_expira;
+  delete values.token_verificacao_email;
+  delete values.token_verificacao_expira;
+  delete values.dois_fatores_segredo;
+  delete values.dois_fatores_pendente;
+  delete values.dois_fatores_pendente_em;
+  delete values.dois_fatores_codigos;
+  delete values.dois_fatores_email_codigo;
+  delete values.token_recuperacao_hash;
+  delete values.token_recuperacao_expira;
+  values.dois_fatores_activo = !!values.dois_fatores_activo;
   return values;
 };
 

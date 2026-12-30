@@ -56,17 +56,11 @@ var atividadeRoutes = require("./routers/atividade");
 var mapaAssiduidadeRoutes = require("./routers/mapaAssiduidade");
 var documentoRoutes = require("./routers/documentos");
 var publicoRoutes = require("./routers/publico");
+var integracoesRoutes = require("./routers/integracoes");
+var docsRoutes = require("./routers/docs");
 var auditoria = require("./middlewars/auditoria");
 var auditoriaRoutes = require("./routers/auditoria");
 var planoRoutes = require("./routers/planos");
-
-// CORREÃ‡ÃƒO: ImportaÃ§Ã£o protegida do mÃ³dulo seed para evitar o crash MODULE_NOT_FOUND
-var seed = null;
-try {
-  seed = require("./seed");
-} catch (e) {
-  console.log("âš ï¸ Aviso: O mÃ³dulo de seed nÃ£o foi encontrado ou falhou ao carregar.");
-}
 
 var migrations = require("./migrations");
 var { sequelize, syncDatabase, Ficheiro } = require("./models");
@@ -106,7 +100,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "x-bridge-token", "x-health-token"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "X-API-Key", "x-bridge-token", "x-health-token"],
   exposedHeaders: ["Content-Disposition"],
   maxAge: 86400,
 }));
@@ -194,6 +188,11 @@ app.use("/auth", limitePedidos);
 // Rotas publicas
 app.use("/auth", authRoutes);
 app.use("/api/publico", publicoRoutes);
+// Documentacao da API (Swagger UI + OpenAPI em JSON): publica, sem segredos.
+app.use("/api/docs", docsRoutes);
+// API de integracao para outros sistemas: autenticada por chave de API
+// dentro do proprio router (cada chave so acede a sua organizacao).
+app.use("/api/integracoes", integracoesRoutes);
 
 // Rotas protegidas
 app.use("/api/users", authenticate, exigirModuloPlano("utilizadores"), userRoutes);
@@ -319,26 +318,9 @@ app.listen(port, async function () {
     console.log(" Erro na migracao de ficheiros (continuando):", e.message);
   }
 
-  try {
-    // CORREÃ‡ÃƒO: ExecuÃ§Ã£o condicional e segura do seed
-    if (seed && typeof seed === "function") {
-      await seed();
-      console.log(" Seeds executadas com sucesso!");
-    } else if (seed && typeof seed.seed === "function") {
-      await seed.seed();
-      console.log(" Seeds executadas com sucesso!");
-    } else {
-      console.log(" Ficheiro de seed ignorado (nÃ£o definido ou sem funÃ§Ã£o vÃ¡lida).");
-    }
-
-  } catch (e) {
-    console.log(" Erro ao iniciar:", e.message);
-  }
-
   setInterval(function () {
     sequelize.query("SELECT 1").catch(function (err) {
       console.log("Keepalive error:", err.message);
     });
   }, 300000);
 });
-

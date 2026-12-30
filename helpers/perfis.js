@@ -54,4 +54,27 @@ var validarPerfis = async function (utilizadorSessao, ids, transaction) {
   return { perfis: perfis };
 };
 
-module.exports = { nivelEfetivo, validarPerfis };
+// Perfis de administracao da organizacao. Estas contas sao obrigadas a ter
+// verificacao em dois passos (2FA) activa.
+var ROLES_ADMIN = ["Administrador Geral"];
+
+// Verdadeiro para o super-admin da plataforma e para administradores gerais
+// de uma organizacao (perfil principal ou adicional, activo).
+var ehAdministrador = function (utilizador) {
+  if (!utilizador) return false;
+  if (utilizador.super_admin) return true;
+  try {
+    return perfisUtilizador(utilizador).some(function (p) {
+      return p && p.activo !== false && ROLES_ADMIN.indexOf(p.nome) !== -1;
+    });
+  } catch (e) {
+    return false;
+  }
+};
+
+// Contas que tem de manter o 2FA activo (nao podem desactivar).
+var exigir2fa = function (utilizador) {
+  return ehAdministrador(utilizador);
+};
+
+module.exports = { nivelEfetivo, validarPerfis, ehAdministrador, exigir2fa };

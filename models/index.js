@@ -39,6 +39,9 @@ var LogAuditoria = require("./LogAuditoria");
 var PedidoDemonstracao = require("./PedidoDemonstracao");
 var Plano = require("./Plano");
 var Subscricao = require("./Subscricao");
+var { ArtigoConhecimento, SuporteConversa, SuporteMensagem, SuporteTicket } = require("./Suporte");
+var { ChaveApi } = require("./Integracao");
+var { DispositivoConfiavel } = require("./DispositivoConfiavel");
 
 // Organizacao -> Utilizadores
 Organizacao.hasMany(Utilizador, { foreignKey: "organizacao_id", as: "utilizadores" });
@@ -370,6 +373,25 @@ Chamada.hasMany(ChamadaSinal, { foreignKey: "chamada_id", as: "sinais", constrai
 ChamadaSinal.belongsTo(Chamada, { foreignKey: "chamada_id", as: "chamada", constraints: false });
 ChamadaSinal.belongsTo(Utilizador, { foreignKey: "remetente_id", as: "remetente", constraints: false });
 
+// ==================== SUPORTE (chat de ajuda) ====================
+// Sem FKs a nivel de BD para compatibilidade com TiDB.
+SuporteConversa.hasMany(SuporteMensagem, { foreignKey: "conversa_id", as: "mensagens", constraints: false });
+SuporteMensagem.belongsTo(SuporteConversa, { foreignKey: "conversa_id", as: "conversa", constraints: false });
+SuporteMensagem.belongsTo(ArtigoConhecimento, { foreignKey: "artigo_id", as: "artigo", constraints: false });
+SuporteConversa.hasOne(SuporteTicket, { foreignKey: "conversa_id", as: "ticket", constraints: false });
+SuporteTicket.belongsTo(SuporteConversa, { foreignKey: "conversa_id", as: "conversa", constraints: false });
+SuporteTicket.belongsTo(ArtigoConhecimento, { foreignKey: "artigo_id", as: "artigo", constraints: false });
+SuporteTicket.belongsTo(Organizacao, { foreignKey: "organizacao_id", as: "organizacao", constraints: false });
+
+// ==================== INTEGRACOES (API externa) ====================
+// Chaves de API: cada chave pertence a uma organizacao.
+ChaveApi.belongsTo(Organizacao, { foreignKey: "organizacao_id", as: "organizacao", constraints: false });
+Organizacao.hasMany(ChaveApi, { foreignKey: "organizacao_id", as: "chaves_api", constraints: false });
+
+// ==================== 2FA (dispositivos confiaveis) ====================
+Utilizador.hasMany(DispositivoConfiavel, { foreignKey: "utilizador_id", as: "dispositivos_confiaveis", constraints: false });
+DispositivoConfiavel.belongsTo(Utilizador, { foreignKey: "utilizador_id", as: "utilizador", constraints: false });
+
 // Departamento -> Departamento (hierarquia)
 Departamento.belongsTo(Departamento, { foreignKey: "departamento_pai_id", as: "pai" });
 Departamento.hasMany(Departamento, { foreignKey: "departamento_pai_id", as: "subdepartamentos" });
@@ -379,6 +401,76 @@ var syncDatabase = async () => {
     await sequelize.authenticate();
     console.log(" conexao com BD estabelecida!");
     console.log(" a verificar colunas na BD...");
+
+    // Suporte (widget de ajuda): tabelas criadas se ainda nao existirem.
+    try {
+      await ArtigoConhecimento.sync();
+      await SuporteConversa.sync();
+      await SuporteMensagem.sync();
+      await SuporteTicket.sync();
+      console.log(" Tabelas de suporte garantidas!");
+    } catch (suporteErr) {
+      console.log(" Aviso: tabelas de suporte:", suporteErr.message);
+    }
+
+    // Integracoes: tabela das chaves de API (idempotente).
+    try {
+      await ChaveApi.sync();
+      console.log(" Tabela 'integracao_chaves' garantida!");
+    } catch (chaveErr) {
+      console.log(" Aviso: tabela 'integracao_chaves':", chaveErr.message);
+    }
+
+    // Verificacao de email + 2FA: colunas na tabela utilizadores e tabela de
+    // dispositivos confiaveis (lembrar dispositivo por 14 dias).
+    try {
+      await DispositivoConfiavel.sync();
+      var colunas2faRes = await sequelize.query("SHOW COLUMNS FROM `utilizadores`");
+      var linhas2fa = Array.isArray(colunas2faRes[0]) ? colunas2faRes[0] : colunas2faRes;
+      var nomes2fa = linhas2fa.map(function (c) { return c.Field; });
+      var colunasNovasEmail = [
+        ["email_verificado", "BOOLEAN NOT NULL DEFAULT false"],
+        ["email_verificado_em", "DATETIME NULL"],
+        ["email_verificacao_obrigatoria", "BOOLEAN NOT NULL DEFAULT false"],
+        ["token_verificacao_email", "VARCHAR(64) NULL"],
+        ["token_verificacao_expira", "DATETIME NULL"],
+      ];
+      var emailColunaNova = false;
+      for (var iEmail = 0; iEmail < colunasNovasEmail.length; iEmail++) {
+        if (nomes2fa.indexOf(colunasNovasEmail[iEmail][0]) === -1) {
+          await sequelize.query("ALTER TABLE `utilizadores` ADD COLUMN `" + colunasNovasEmail[iEmail][0] + "` " + colunasNovasEmail[iEmail][1]);
+          console.log(" Coluna '" + colunasNovasEmail[iEmail][0] + "' adicionada a utilizadores!");
+          if (colunasNovasEmail[iEmail][0] === "email_verificado") emailColunaNova = true;
+        }
+      }
+      if (emailColunaNova) {
+        // Contas da plataforma ficam com o email considerado confirmado.
+        await sequelize.query("UPDATE `utilizadores` SET `email_verificado` = 1, `email_verificado_em` = COALESCE(`email_verificado_em`, NOW()) WHERE `super_admin` = 1 AND `email_verificado` = 0");
+      }
+      var colunasNovas2fa = [
+        ["dois_fatores_activo", "BOOLEAN NOT NULL DEFAULT false"],
+        ["dois_fatores_segredo", "VARCHAR(500) NULL"],
+        ["dois_fatores_pendente", "VARCHAR(500) NULL"],
+        ["dois_fatores_pendente_em", "DATETIME NULL"],
+        ["dois_fatores_codigos", "TEXT NULL"],
+        ["dois_fatores_activado_em", "DATETIME NULL"],
+        ["dois_fatores_email_codigo", "VARCHAR(64) NULL"],
+        ["dois_fatores_email_expira", "DATETIME NULL"],
+        ["dois_fatores_email_tentativas", "INTEGER NOT NULL DEFAULT 0"],
+        ["dois_fatores_email_envio_em", "DATETIME NULL"],
+        ["token_recuperacao_hash", "VARCHAR(64) NULL"],
+        ["token_recuperacao_expira", "DATETIME NULL"],
+      ];
+      for (var i2fa = 0; i2fa < colunasNovas2fa.length; i2fa++) {
+        if (nomes2fa.indexOf(colunasNovas2fa[i2fa][0]) === -1) {
+          await sequelize.query("ALTER TABLE `utilizadores` ADD COLUMN `" + colunasNovas2fa[i2fa][0] + "` " + colunasNovas2fa[i2fa][1]);
+          console.log(" Coluna '" + colunasNovas2fa[i2fa][0] + "' adicionada a utilizadores!");
+        }
+      }
+      console.log(" Tabelas/colunas de seguranca (email/2FA) garantidas!");
+    } catch (erro2fa) {
+      console.log(" Aviso: seguranca (email/2FA):", erro2fa.message);
+    }
 
     // Banco de horas: cria a tabela se ainda nao existir (idempotente).
     try {
@@ -826,4 +918,10 @@ module.exports = {
   PedidoDemonstracao,
   Plano,
   Subscricao,
+  ArtigoConhecimento,
+  SuporteConversa,
+  SuporteMensagem,
+  SuporteTicket,
+  ChaveApi,
+  DispositivoConfiavel,
 };

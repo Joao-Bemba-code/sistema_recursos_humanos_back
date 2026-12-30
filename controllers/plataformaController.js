@@ -1,10 +1,11 @@
 var { Op } = require("sequelize");
 var crypto = require("crypto");
 var path = require("path");
-var { sequelize, Organizacao, Utilizador, Colaborador, Perfil, PedidoDemonstracao, Plano, Subscricao } = require("../models");
+var { sequelize, Organizacao, Utilizador, Colaborador, Perfil, PedidoDemonstracao, Plano, Subscricao, DispositivoConfiavel } = require("../models");
 var { guardarFicheiro, urlDoFicheiro, apagarFicheiroDeUrl } = require("../helpers/ficheiros");
 var { registar } = require("../middlewars/auditoria");
 var email = require("../helpers/email");
+var emailVerificacao = require("../helpers/emailVerificacao");
 var { MODULOS_SISTEMA } = require("../protect/rbac");
 var { validarForcaSenha } = require("../helpers/password");
 
@@ -279,10 +280,14 @@ var criar = async function (req, res) {
         activo: true,
         must_change_password: true,
         super_admin: false,
+        email_verificado: false,
+        email_verificacao_obrigatoria: true,
       }, { transaction: t });
     }
 
     await t.commit();
+
+    if (adminCriado) emailVerificacao.emitirEmSegundoPlano(adminCriado);
 
     await registar(req, "Criar", "plataforma/organizacoes", "organizacao", organizacao.id,
       { nome: organizacao.nome, admin: adminCriado ? adminCriado.email : null },
@@ -392,7 +397,8 @@ var listarUtilizadores = async function (req, res) {
 
     var utilizadores = await Utilizador.findAll({
       where: { organizacao_id: organizacao.id, super_admin: false },
-      attributes: ["id", "nome_completo", "email", "username", "activo", "bloqueado", "must_change_password"],
+      attributes: ["id", "nome_completo", "email", "username", "activo", "bloqueado", "must_change_password",
+        "email_verificado", "email_verificado_em", "email_verificacao_obrigatoria", "dois_fatores_activo", "ultimo_login"],
       include: [{ model: Perfil, as: "perfil", attributes: ["id", "nome"] }],
       order: [["nome_completo", "ASC"]],
     });
@@ -440,6 +446,10 @@ var reporSenha = async function (req, res) {
       token_reset: null,
       token_reset_expira: null,
     });
+
+    try {
+      await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
+    } catch (eDisp) { /* ignorar */ }
 
     await registar(req, "Actualizar", "plataforma/utilizadores", "senha", utilizador.id,
       { organizacao_id: req.params.id, utilizador_id: utilizador.id },
@@ -1034,6 +1044,157 @@ var metricas = async function (req, res) {
   }
 };
 
+// ==================== SEGURANCA DAS CONTAS (SUPER-ADMIN) ====================
+
+// Lista contas de todas as organizacoes para o dono da plataforma ver quem
+// tem email por confirmar e quem ainda nao tem 2FA.
+var listarContasSeguranca = async function (req, res) {
+  try {
+    var filtro = String((req.query && req.query.filtro) || "email_nao_verificado");
+    var search = String((req.query && req.query.search) || "").trim();
+    var where = {};
+    if (filtro === "email_nao_verificado") {
+      where.email_verificado = false;
+      where.super_admin = false;
+    } else if (filtro === "sem_2fa") {
+      where.dois_fatores_activo = false;
+      where.super_admin = false;
+    }
+    if (search) {
+      where[Op.or] = [
+        { nome_completo: { [Op.like]: "%" + search + "%" } },
+        { email: { [Op.like]: "%" + search + "%" } },
+        { username: { [Op.like]: "%" + search + "%" } },
+      ];
+    }
+
+    var rows = await Utilizador.findAll({
+      where: where,
+      attributes: ["id", "nome_completo", "email", "username", "activo", "bloqueado", "super_admin",
+        "organizacao_id", "email_verificado", "email_verificado_em", "email_verificacao_obrigatoria",
+        "dois_fatores_activo", "must_change_password", "ultimo_login"],
+      include: [
+        { model: Organizacao, as: "organizacao", attributes: ["id", "nome"], required: false },
+        { model: Perfil, as: "perfil", attributes: ["id", "nome"], required: false },
+      ],
+      order: [["email_verificado", "ASC"], ["nome_completo", "ASC"]],
+      limit: 1000,
+    });
+
+    // Contagens globais (independentes do filtro actual).
+    var total = await Utilizador.count({ where: { super_admin: false } });
+    var semEmail = await Utilizador.count({ where: { super_admin: false, email_verificado: false } });
+    var sem2fa = await Utilizador.count({ where: { super_admin: false, dois_fatores_activo: false } });
+
+    var dados = rows.map(function (u) {
+      var j = u.toJSON();
+      var org = j.organizacao || null;
+      var perfil = j.perfil || null;
+      delete j.organizacao;
+      delete j.perfil;
+      j.organizacao_nome = org ? org.nome : null;
+      j.perfil_nome = perfil ? perfil.nome : null;
+      j.email_verificado = !!j.email_verificado;
+      j.email_verificacao_obrigatoria = !!j.email_verificacao_obrigatoria;
+      j.dois_fatores_activo = !!j.dois_fatores_activo;
+      j.super_admin = !!j.super_admin;
+      return j;
+    });
+
+    return res.status(200).json({
+      dados: dados,
+      resumo: { total_contas: total, email_nao_verificado: semEmail, sem_2fa: sem2fa },
+    });
+  } catch (e) {
+    console.log("Erro ao listar contas (seguranca):", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var verificarEmailConta = async function (req, res) {
+  try {
+    var utilizador = await Utilizador.findByPk(req.params.utilizadorId);
+    if (!utilizador) {
+      return res.status(404).json({ error: "Utilizador não encontrado" });
+    }
+    var corpo = req.body || {};
+    var verificado = !(corpo.verificado === false || corpo.verificado === "false" || corpo.verificado === 0);
+    var dados;
+    if (verificado) {
+      dados = {
+        email_verificado: true,
+        email_verificado_em: new Date(),
+        email_verificacao_obrigatoria: false,
+        token_verificacao_email: null,
+        token_verificacao_expira: null,
+      };
+    } else {
+      dados = {
+        email_verificado: false,
+        email_verificado_em: null,
+        email_verificacao_obrigatoria: true,
+        token_verificacao_email: null,
+        token_verificacao_expira: null,
+      };
+    }
+    await utilizador.update(dados);
+
+    await registar(req, "Actualizar", "plataforma/seguranca", "email", utilizador.id,
+      { utilizador_id: utilizador.id, email_verificado: verificado },
+      (verificado ? "Email marcado como confirmado: " : "Email marcado como nao confirmado: ") + (utilizador.email || utilizador.id));
+
+    return res.status(200).json({
+      mensagem: verificado
+        ? "E-mail marcado como confirmado."
+        : "E-mail marcado como não confirmado. A conta terá de confirmar o e-mail no próximo acesso.",
+      dados: {
+        id: utilizador.id,
+        email: utilizador.email,
+        email_verificado: !!utilizador.email_verificado,
+        email_verificacao_obrigatoria: !!utilizador.email_verificacao_obrigatoria,
+      },
+    });
+  } catch (e) {
+    console.log("Erro ao verificar email (plataforma):", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+var repor2faConta = async function (req, res) {
+  try {
+    var utilizador = await Utilizador.findByPk(req.params.utilizadorId);
+    if (!utilizador) {
+      return res.status(404).json({ error: "Utilizador não encontrado" });
+    }
+    await utilizador.update({
+      dois_fatores_activo: false,
+      dois_fatores_segredo: null,
+      dois_fatores_pendente: null,
+      dois_fatores_pendente_em: null,
+      dois_fatores_codigos: null,
+      dois_fatores_activado_em: null,
+      dois_fatores_email_codigo: null,
+      dois_fatores_email_expira: null,
+      dois_fatores_email_tentativas: 0,
+    });
+    try {
+      await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
+    } catch (eDisp) { /* ignorar */ }
+
+    await registar(req, "Actualizar", "plataforma/seguranca", "2fa", utilizador.id,
+      { utilizador_id: utilizador.id },
+      "Verificacao em dois passos reposta para " + (utilizador.email || utilizador.id));
+
+    return res.status(200).json({
+      mensagem: "Verificação em dois passos reposta. O utilizador pode configurar novamente.",
+      dados: { id: utilizador.id, dois_fatores_activo: false },
+    });
+  } catch (e) {
+    console.log("Erro ao repor 2FA (plataforma):", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
 // ==================== MODULOS DISPONIVEIS ====================
 
 var modulos = function (req, res) {
@@ -1045,4 +1206,5 @@ module.exports = {
   carregarModeloContrato, removerModeloContrato, listarUtilizadores, reporSenha,
   listarDemonstracoes, actualizarDemonstracao, converterDemonstracao,
   reenviarCredenciais, reactivarTeste, metricas, modulos,
+  listarContasSeguranca, verificarEmailConta, repor2faConta,
 };

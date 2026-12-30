@@ -1,8 +1,13 @@
 var { Op } = require("sequelize");
 var { validarForcaSenha } = require("../helpers/password");
-var { sequelize, Utilizador, Perfil, Organizacao, Colaborador } = require("../models");
+var { sequelize, Utilizador, Perfil, Organizacao, Colaborador, DispositivoConfiavel } = require("../models");
 var { verificarLimitePlano } = require("../helpers/limitePlano");
 var { nivelEfetivo, validarPerfis } = require("../helpers/perfis");
+var emailVerificacao = require("../helpers/emailVerificacao");
+
+var EXCLUIR_SEGREDOS = ["password", "token_reset", "token_reset_expira", "token_verificacao_email", "token_verificacao_expira",
+  "dois_fatores_segredo", "dois_fatores_pendente", "dois_fatores_pendente_em", "dois_fatores_codigos",
+  "dois_fatores_email_codigo", "token_recuperacao_hash", "token_recuperacao_expira"];
 
 var montarPerfis = function (utilizador) {
   var lista = [];
@@ -80,7 +85,7 @@ var list = async function (req, res) {
         { model: Perfil, as: "perfis_extra", attributes: ["id", "nome", "nivel"] },
         { model: Colaborador, as: "colaborador", attributes: ["id", "nome_completo", "numero_colaborador"] },
       ],
-      attributes: { exclude: ["password", "token_reset", "token_reset_expira"] },
+      attributes: { exclude: EXCLUIR_SEGREDOS },
       order: [["nome_completo", "ASC"]],
     });
 
@@ -99,6 +104,9 @@ var list = async function (req, res) {
         bloqueado: u.bloqueado,
         tentativas_login: u.tentativas_login || 0,
         ultimo_login: u.ultimo_login,
+        email_verificado: !!u.email_verificado,
+        email_verificacao_obrigatoria: !!u.email_verificacao_obrigatoria,
+        dois_fatores_activo: !!u.dois_fatores_activo,
         perfil_id: u.perfil_id,
         perfil: u.perfil || null,
         perfis: perfis,
@@ -219,7 +227,7 @@ var getById = async function (req, res) {
         { model: Organizacao, as: "organizacao", attributes: ["id", "nome"] },
         { model: Colaborador, as: "colaborador", attributes: ["id", "numero_colaborador", "nome_completo"] },
       ],
-      attributes: { exclude: ["password", "token_reset", "token_reset_expira"] },
+      attributes: { exclude: EXCLUIR_SEGREDOS },
     });
 
     if (!utilizador) {
@@ -227,6 +235,9 @@ var getById = async function (req, res) {
     }
 
     var json = utilizador.toJSON();
+    json.email_verificado = !!utilizador.email_verificado;
+    json.email_verificacao_obrigatoria = !!utilizador.email_verificacao_obrigatoria;
+    json.dois_fatores_activo = !!utilizador.dois_fatores_activo;
     json.perfis = montarPerfis(utilizador).map(function (p) {
       return { id: p.id, nome: p.nome, descricao: p.descricao, nivel: p.nivel, activo: p.activo };
     });
@@ -344,6 +355,8 @@ var create = async function (req, res) {
       organizacao_id: req.organizacao_id,
       activo: activo !== undefined ? activo : true,
       must_change_password: true,
+      email_verificado: false,
+      email_verificacao_obrigatoria: true,
     }, opcoesTx);
 
     if (perfisExtras.length > 0) {
@@ -364,6 +377,9 @@ var create = async function (req, res) {
       await transacao.commit();
       transacao = null;
     }
+
+    // Envia o link de confirmacao para o email indicado (em segundo plano).
+    emailVerificacao.emitirEmSegundoPlano(novoUtilizador);
 
     var completo = await Utilizador.findByPk(novoUtilizador.id, {
       include: [{ model: Perfil, as: "perfil" }],
@@ -435,6 +451,7 @@ var update = async function (req, res) {
 
     var camposPermitidos = ["nome_completo", "email", "username", "telefone", "perfil_id", "activo", "bloqueado"];
     var dadosActualizar = {};
+    var emailAlterado = false;
 
     for (var i = 0; i < camposPermitidos.length; i++) {
       var campo = camposPermitidos[i];
@@ -444,12 +461,20 @@ var update = async function (req, res) {
     }
 
     if (dadosActualizar.email) {
-      dadosActualizar.email = dadosActualizar.email.toLowerCase();
+      dadosActualizar.email = String(dadosActualizar.email).trim().toLowerCase();
       var existente = await Utilizador.findOne({
         where: { email: dadosActualizar.email, id: { [Op.ne]: id } },
       });
       if (existente) {
         return res.status(409).json({ error: "Email já está em uso" });
+      }
+      // Mudar o email obriga a nova confirmacao (o anterior pode nao ser real).
+      if (String(utilizador.email || "").toLowerCase() !== dadosActualizar.email) {
+        dadosActualizar.email_verificado = false;
+        dadosActualizar.email_verificado_em = null;
+        dadosActualizar.token_verificacao_email = null;
+        dadosActualizar.token_verificacao_expira = null;
+        emailAlterado = true;
       }
     }
 
@@ -494,6 +519,9 @@ var update = async function (req, res) {
 
     await utilizador.update(dadosActualizar);
 
+    // Email alterado: envia link de confirmacao para o novo endereco.
+    if (emailAlterado) emailVerificacao.emitirEmSegundoPlano(utilizador);
+
     // Vincular / desvincular colaborador (permite que um admin/gestor tambem
     // seja colaborador e receba/atribua tarefas a si mesmo).
     if (Object.prototype.hasOwnProperty.call(req.body, "colaborador_id")) {
@@ -518,7 +546,7 @@ var update = async function (req, res) {
         { model: Perfil, as: "perfil" },
         { model: Colaborador, as: "colaborador", attributes: ["id", "nome_completo", "numero_colaborador"] },
       ],
-      attributes: { exclude: ["password", "token_reset", "token_reset_expira"] },
+      attributes: { exclude: EXCLUIR_SEGREDOS },
     });
 
     return res.status(200).json({
@@ -580,6 +608,11 @@ var changePassword = async function (req, res) {
 
     await utilizador.update({ password: new_password });
 
+    // Repor a senha invalida os dispositivos confiaveis antigos.
+    try {
+      await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
+    } catch (eDisp) { /* ignorar */ }
+
     return res.status(200).json({ mensagem: "Senha alterada com sucesso" });
   } catch (e) {
     return res.status(500).json({ error: "Erro interno do servidor" });
@@ -622,4 +655,93 @@ var changeEmail = async function (req, res) {
   }
 };
 
-module.exports = { list, getById, create, update, bloqueio, remove, changePassword, changeEmail };
+// Marca o email como confirmado (ou por confirmar). Ao marcar como nao
+// confirmado, a conta passa a exigir confirmacao no proximo login.
+var verificarEmail = async function (req, res) {
+  try {
+    var { id } = req.params;
+    var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id), include: incluirPerfisAlvo });
+    if (!utilizador) {
+      return res.status(404).json({ error: "Utilizador não encontrado" });
+    }
+    if (!podeGerirAlvo(req, utilizador)) {
+      return res.status(403).json({ error: "Não pode gerir uma conta de nível superior ao seu." });
+    }
+
+    var corpo = req.body || {};
+    var verificado = !(corpo.verificado === false || corpo.verificado === "false" || corpo.verificado === 0);
+    var dados;
+    if (verificado) {
+      dados = {
+        email_verificado: true,
+        email_verificado_em: new Date(),
+        email_verificacao_obrigatoria: false,
+        token_verificacao_email: null,
+        token_verificacao_expira: null,
+      };
+    } else {
+      dados = {
+        email_verificado: false,
+        email_verificado_em: null,
+        email_verificacao_obrigatoria: true,
+        token_verificacao_email: null,
+        token_verificacao_expira: null,
+      };
+    }
+    await utilizador.update(dados);
+
+    return res.status(200).json({
+      mensagem: verificado
+        ? "E-mail marcado como confirmado."
+        : "E-mail marcado como não confirmado. A conta terá de confirmar o e-mail no próximo acesso.",
+      dados: {
+        id: utilizador.id,
+        email: utilizador.email,
+        email_verificado: !!utilizador.email_verificado,
+        email_verificacao_obrigatoria: !!utilizador.email_verificacao_obrigatoria,
+      },
+    });
+  } catch (e) {
+    console.log("Erro ao alterar verificacao de email:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+// Repor 2FA de um utilizador da organizacao (ex.: perdeu o telemovel).
+var repor2fa = async function (req, res) {
+  try {
+    var { id } = req.params;
+    var utilizador = await Utilizador.findOne({ where: escopoUtilizador(req, id), include: incluirPerfisAlvo });
+    if (!utilizador) {
+      return res.status(404).json({ error: "Utilizador não encontrado" });
+    }
+    if (!podeGerirAlvo(req, utilizador)) {
+      return res.status(403).json({ error: "Não pode gerir uma conta de nível superior ao seu." });
+    }
+
+    await utilizador.update({
+      dois_fatores_activo: false,
+      dois_fatores_segredo: null,
+      dois_fatores_pendente: null,
+      dois_fatores_pendente_em: null,
+      dois_fatores_codigos: null,
+      dois_fatores_activado_em: null,
+      dois_fatores_email_codigo: null,
+      dois_fatores_email_expira: null,
+      dois_fatores_email_tentativas: 0,
+    });
+    try {
+      await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
+    } catch (eDisp) { /* ignorar */ }
+
+    return res.status(200).json({
+      mensagem: "Verificação em dois passos reposta. O utilizador pode configurar novamente.",
+      dados: { id: utilizador.id, dois_fatores_activo: false },
+    });
+  } catch (e) {
+    console.log("Erro ao repor 2FA:", e.message);
+    return res.status(500).json({ error: "Erro interno do servidor" });
+  }
+};
+
+module.exports = { list, getById, create, update, bloqueio, remove, changePassword, changeEmail, verificarEmail, repor2fa };

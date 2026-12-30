@@ -8,9 +8,9 @@
     "start": "node index.js",
     "migrate": "node migrations.js",
     "diagnostico": "node scripts/diagnostico.js",
+    "testar-email": "node scripts/testar-email.js",
     "super-admin": "node scripts/criar-super-admin.js",
-    "seed:teste": "node scripts/seed-teste.js",
-    "exemplo:tolerancia": "node scripts/exemplo-tolerancia.js"
+    "repor-seguranca": "node scripts/repor-seguranca.js"
   },
   "keywords": [],
   "author": "",
@@ -43,8 +43,10 @@
     "mysql2": "^3.27.0",
     "nodemailer": "^10.6.8",
     "pdfkit": "^0.19.1",
+    "qrcode": "^1.5.4",
     "sequelize": "^6.37.8",
     "streamifier": "^0.1.1",
+    "swagger-ui-dist": "^5.36.0",
     "uuid": "^14.0.1",
     "web-push": "^4.0.0"
   }

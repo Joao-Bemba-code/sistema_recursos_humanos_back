@@ -70,6 +70,16 @@ var garantirColunas = async function () {
     await sequelize.query("ALTER TABLE `utilizadores` ADD COLUMN `super_admin` BOOLEAN NOT NULL DEFAULT false");
     console.log("Coluna 'super_admin' adicionada a utilizadores.");
   }
+  if (nomes.indexOf("email_verificado") === -1) {
+    await sequelize.query("ALTER TABLE `utilizadores` ADD COLUMN `email_verificado` BOOLEAN NOT NULL DEFAULT false");
+    console.log("Coluna 'email_verificado' adicionada a utilizadores.");
+  }
+  if (nomes.indexOf("email_verificado_em") === -1) {
+    await sequelize.query("ALTER TABLE `utilizadores` ADD COLUMN `email_verificado_em` DATETIME NULL");
+  }
+  if (nomes.indexOf("email_verificacao_obrigatoria") === -1) {
+    await sequelize.query("ALTER TABLE `utilizadores` ADD COLUMN `email_verificacao_obrigatoria` BOOLEAN NOT NULL DEFAULT false");
+  }
 };
 
 var usernameDisponivel = async function (base, idActual) {
@@ -118,6 +128,9 @@ var main = async function () {
         activo: true,
         bloqueado: false,
         tentativas_login: 0,
+        email_verificado: true,
+        email_verificado_em: new Date(),
+        email_verificacao_obrigatoria: false,
       };
       if (senhaPedida) {
         if (String(senhaPedida).length < 8) {
@@ -158,6 +171,9 @@ var main = async function () {
         activo: true,
         bloqueado: false,
         must_change_password: false,
+        email_verificado: true,
+        email_verificado_em: new Date(),
+        email_verificacao_obrigatoria: false,
       });
 
       console.log("");
