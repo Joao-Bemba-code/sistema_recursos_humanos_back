@@ -460,6 +460,10 @@ var syncDatabase = async () => {
         ["dois_fatores_email_envio_em", "DATETIME NULL"],
         ["token_recuperacao_hash", "VARCHAR(64) NULL"],
         ["token_recuperacao_expira", "DATETIME NULL"],
+        ["dois_fatores_desafio_hash", "VARCHAR(64) NULL"],
+        ["dois_fatores_desafio_ambito", "VARCHAR(20) NULL"],
+        ["dois_fatores_desafio_expira", "DATETIME NULL"],
+        ["sessao_versao", "INTEGER NOT NULL DEFAULT 0"],
       ];
       for (var i2fa = 0; i2fa < colunasNovas2fa.length; i2fa++) {
         if (nomes2fa.indexOf(colunasNovas2fa[i2fa][0]) === -1) {

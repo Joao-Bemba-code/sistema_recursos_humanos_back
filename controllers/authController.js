@@ -101,10 +101,35 @@ var generateToken = function (utilizador) {
       id: utilizador.id,
       email: utilizador.email,
       organizacao_id: utilizador.organizacao_id,
+      sv: Number(utilizador.sessao_versao) || 0,
     },
     process.env.SECRET,
     { algorithm: "HS256", expiresIn: "24h" }
   );
+};
+
+// Emite um desafio 2FA opaco (sem id/uid): guarda apenas o hash na BD.
+var emitirDesafio2fa = async function (utilizador, ambito) {
+  var token = doisFatores.gerarDesafio2fa(utilizador, ambito);
+  await atualizarDadosLogin(utilizador, {
+    dois_fatores_desafio_hash: utilizador.dois_fatores_desafio_hash,
+    dois_fatores_desafio_ambito: utilizador.dois_fatores_desafio_ambito,
+    dois_fatores_desafio_expira: utilizador.dois_fatores_desafio_expira,
+  });
+  return token;
+};
+
+var limparCamposDesafio = function (dados) {
+  dados.dois_fatores_desafio_hash = null;
+  dados.dois_fatores_desafio_ambito = null;
+  dados.dois_fatores_desafio_expira = null;
+  return dados;
+};
+
+// Proxima versao de sessao: usada quando a palavra-passe ou o 2FA mudam, para
+// invalidar tokens de sessao antigos.
+var proximaVersaoSessao = function (utilizador) {
+  return (Number(utilizador && utilizador.sessao_versao) || 0) + 1;
 };
 
 var serializarUtilizador = async function (utilizador) {
@@ -146,8 +171,12 @@ var serializarUtilizador = async function (utilizador) {
   delete json.dois_fatores_pendente_em;
   delete json.dois_fatores_codigos;
   delete json.dois_fatores_email_codigo;
+  delete json.dois_fatores_desafio_hash;
+  delete json.dois_fatores_desafio_ambito;
+  delete json.dois_fatores_desafio_expira;
   delete json.token_recuperacao_hash;
   delete json.token_recuperacao_expira;
+  delete json.sessao_versao;
   json.dois_fatores_activo = !!utilizador.dois_fatores_activo;
   json.dois_fatores_codigos_restantes = doisFatores.contarCodigosRecuperacao(utilizador.dois_fatores_codigos);
   json.email_verificado = !!utilizador.email_verificado;
@@ -438,6 +467,7 @@ var login = async function (req, res) {
       var dispositivo = await dispositivoConfiavel(utilizador, (req.body || {}).dispositivo_token);
       if (!dispositivo) {
         var otpLogin = await enviarOtpEmailUtilizador(utilizador);
+        var desafioLogin = await emitirDesafio2fa(utilizador, "org");
         var mensagemOtp = otpLogin.enviado
           ? "Enviámos um código de 6 dígitos para " + mascararEmail(utilizador.email) + ". Introduza-o para entrar."
           : (utilizador.email_verificado && utilizador.email
@@ -445,7 +475,7 @@ var login = async function (req, res) {
             : "Introduza o código de 6 dígitos da sua aplicação autenticadora.");
         return res.status(200).json(Object.assign({
           requer_2fa: true,
-          desafio: doisFatores.gerarDesafio2fa(utilizador, "org"),
+          desafio: desafioLogin,
           mensagem: mensagemOtp,
           codigo_enviado: !!otpLogin.enviado,
           codigo_aguarde_segundos: otpLogin.aguarde_segundos || 0,
@@ -622,17 +652,24 @@ var changePassword = async function (req, res) {
       return res.status(401).json({ error: "Password actual incorreta" });
     }
 
-    await utilizador.update({
+    await utilizador.update(limparCamposOtpEmail(limparCamposDesafio({
       password: password_nova,
       must_change_password: false,
-    });
+      // Invalida sessoes antigas e links de recuperacao pendentes.
+      sessao_versao: proximaVersaoSessao(utilizador),
+      token_recuperacao_hash: null,
+      token_recuperacao_expira: null,
+    })));
 
     // Trocar a palavra-passe invalida os dispositivos confiaveis antigos.
     try {
       await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
     } catch (eDisp) { /* nao impedir a troca de senha */ }
 
-    return res.status(200).json({ mensagem: "Password alterada com sucesso" });
+    return res.status(200).json({
+      mensagem: "Password alterada com sucesso",
+      token: generateToken(utilizador),
+    });
   } catch (e) {
     return res.status(500).json({ error: "Erro interno do servidor" });
   }
@@ -685,6 +722,7 @@ var loginPlataforma = async function (req, res) {
       var dispositivoPlat = await dispositivoConfiavel(utilizador, (req.body || {}).dispositivo_token);
       if (!dispositivoPlat) {
         var otpPlat = await enviarOtpEmailUtilizador(utilizador);
+        var desafioPlat = await emitirDesafio2fa(utilizador, "plataforma");
         var mensagemOtpPlat = otpPlat.enviado
           ? "Enviámos um código de 6 dígitos para " + mascararEmail(utilizador.email) + ". Introduza-o para entrar."
           : (utilizador.email_verificado && utilizador.email
@@ -692,7 +730,7 @@ var loginPlataforma = async function (req, res) {
             : "Introduza o código de 6 dígitos da sua aplicação autenticadora.");
         return res.status(200).json(Object.assign({
           requer_2fa: true,
-          desafio: doisFatores.gerarDesafio2fa(utilizador, "plataforma"),
+          desafio: desafioPlat,
           mensagem: mensagemOtpPlat,
           codigo_enviado: !!otpPlat.enviado,
           codigo_aguarde_segundos: otpPlat.aguarde_segundos || 0,
@@ -731,15 +769,19 @@ var verificar2fa = async function (req, res) {
       return res.status(400).json({ error: "Introduza o código de 6 dígitos." });
     }
 
-    var dadosDesafio = doisFatores.verificarDesafio2fa(desafio);
-    if (!dadosDesafio) {
+    // O desafio e um token aleatorio opaco (sem id/uid). Procuramos a conta
+    // pelo hash guardado na BD e confirmamos expiracao/ambito.
+    if (!/^[a-f0-9]{64}$/i.test(desafio)) {
       return res.status(400).json({ error: "O pedido expirou. Inicie sessão novamente." });
     }
-    var ambito = dadosDesafio.ambito === "plataforma" ? "plataforma" : "org";
-
-    var utilizador = await encontrarUtilizadorLogin({ id: dadosDesafio.uid });
+    var hashDesafio = doisFatores.hashTokenDesafio(desafio);
+    var utilizador = await encontrarUtilizadorLogin({ dois_fatores_desafio_hash: hashDesafio });
     if (!utilizador) {
-      return res.status(400).json({ error: "Conta não encontrada." });
+      return res.status(400).json({ error: "O pedido expirou. Inicie sessão novamente." });
+    }
+    var ambito = utilizador.dois_fatores_desafio_ambito === "plataforma" ? "plataforma" : "org";
+    if (!doisFatores.desafioValido(utilizador, desafio, ambito)) {
+      return res.status(400).json({ error: "O pedido expirou. Inicie sessão novamente." });
     }
     if (!utilizador.activo) {
       return res.status(403).json({ error: "Conta desactivada. Contacte o administrador." });
@@ -792,7 +834,7 @@ var verificar2fa = async function (req, res) {
       }
     }
 
-    var dadosActualizar = { ultimo_login: new Date(), tentativas_login: 0, bloqueado_ate: null };
+    var dadosActualizar = limparCamposDesafio({ ultimo_login: new Date(), tentativas_login: 0, bloqueado_ate: null });
     if (resultado.recuperacao) dadosActualizar.dois_fatores_codigos = resultado.restantes;
     if (resultado.otp_email) limparCamposOtpEmail(dadosActualizar);
     await atualizarDadosLogin(utilizador, dadosActualizar);
@@ -830,13 +872,19 @@ var enviarCodigo2faEmail = async function (req, res) {
     if (!desafio) {
       return res.status(400).json({ error: "Desafio em falta. Inicie sessão novamente." });
     }
-    var dadosDesafio = doisFatores.verificarDesafio2fa(desafio);
-    if (!dadosDesafio) {
+    if (!/^[a-f0-9]{64}$/i.test(desafio)) {
       return res.status(400).json({ error: "O pedido expirou. Inicie sessão novamente." });
     }
-    var ambito = dadosDesafio.ambito === "plataforma" ? "plataforma" : "org";
-    var utilizador = await Utilizador.findByPk(dadosDesafio.uid);
-    if (!utilizador || !utilizador.activo || utilizador.bloqueado || bloqueadoAgora(utilizador)) {
+    var hashDesafio = doisFatores.hashTokenDesafio(desafio);
+    var utilizador = await Utilizador.findOne({ where: { dois_fatores_desafio_hash: hashDesafio } });
+    if (!utilizador) {
+      return res.status(400).json({ error: "O pedido expirou. Inicie sessão novamente." });
+    }
+    var ambito = utilizador.dois_fatores_desafio_ambito === "plataforma" ? "plataforma" : "org";
+    if (!doisFatores.desafioValido(utilizador, desafio, ambito)) {
+      return res.status(400).json({ error: "O pedido expirou. Inicie sessão novamente." });
+    }
+    if (!utilizador.activo || utilizador.bloqueado || bloqueadoAgora(utilizador)) {
       return res.status(200).json({ mensagem: mensagemGenerica });
     }
     // O desafio so serve para o tipo de conta certo (org ou plataforma).
@@ -956,14 +1004,16 @@ var activar2fa = async function (req, res) {
     }
 
     var codigos = doisFatores.gerarCodigosRecuperacao();
-    await utilizador.update({
+    await utilizador.update(limparCamposOtpEmail(limparCamposDesafio({
       dois_fatores_activo: true,
       dois_fatores_segredo: doisFatores.encriptarSegredo(segredo),
       dois_fatores_codigos: doisFatores.hashesDeCodigos(codigos),
       dois_fatores_activado_em: new Date(),
       dois_fatores_pendente: null,
       dois_fatores_pendente_em: null,
-    });
+      // Activar o 2FA encerra as outras sessoes antigas.
+      sessao_versao: proximaVersaoSessao(utilizador),
+    })));
 
     try {
       await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
@@ -973,6 +1023,7 @@ var activar2fa = async function (req, res) {
       mensagem: "Verificação em dois passos activada. Guarde os códigos de recuperação num local seguro.",
       codigos_recuperacao: codigos,
       dois_fatores_activo: true,
+      token: generateToken(utilizador),
     });
   } catch (e) {
     console.log("Erro ao activar 2FA:", e.message);
@@ -1014,19 +1065,25 @@ var desativar2fa = async function (req, res) {
       return res.status(400).json({ error: "Código de verificação inválido." });
     }
 
-    await utilizador.update(limparCamposOtpEmail({
+    await utilizador.update(limparCamposOtpEmail(limparCamposDesafio({
       dois_fatores_activo: false,
       dois_fatores_segredo: null,
       dois_fatores_pendente: null,
       dois_fatores_pendente_em: null,
       dois_fatores_codigos: null,
       dois_fatores_activado_em: null,
-    }));
+      // Desactivar o 2FA encerra as outras sessoes antigas.
+      sessao_versao: proximaVersaoSessao(utilizador),
+    })));
     try {
       await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
     } catch (eDisp) { /* ignorar */ }
 
-    return res.status(200).json({ mensagem: "Verificação em dois passos desactivada.", dois_fatores_activo: false });
+    return res.status(200).json({
+      mensagem: "Verificação em dois passos desactivada.",
+      dois_fatores_activo: false,
+      token: generateToken(utilizador),
+    });
   } catch (e) {
     console.log("Erro ao desactivar 2FA:", e.message);
     return res.status(500).json({ error: "Erro interno do servidor" });
@@ -1230,16 +1287,30 @@ var recuperarSenha = async function (req, res) {
     if (!emailPedido) {
       return res.status(400).json({ error: "Indique o seu e-mail." });
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailPedido) || emailPedido.length > 190) {
+      return res.status(400).json({ error: "Indique um endereço de e-mail válido." });
+    }
     var utilizador = await Utilizador.findOne({ where: { email: emailPedido } });
     if (utilizador && utilizador.activo && !utilizador.bloqueado && utilizador.email_verificado && utilizador.email) {
-      var gerado = emailVerificacao.gerarTokenRecuperacao();
-      var expira = new Date(Date.now() + emailVerificacao.VALIDADE_RECUPERACAO_MINUTOS * 60 * 1000);
-      await utilizador.update({
-        token_recuperacao_hash: gerado.hash,
-        token_recuperacao_expira: expira,
-      });
-      var resultado = await emailVerificacao.enviarRecuperacaoSenha(utilizador, gerado.token);
-      console.log(" Recuperacao de senha para " + emailPedido + ": " + (resultado && resultado.mensagem || "sem detalhes"));
+      // Um pedido novo substitui o link anterior. Para evitar bombardeamento
+      // do email da vitima, so se gera/envia outro passado 60 segundos.
+      var expiraAtual = utilizador.token_recuperacao_expira
+        ? new Date(utilizador.token_recuperacao_expira).getTime()
+        : 0;
+      var emitidoEm = expiraAtual
+        ? expiraAtual - emailVerificacao.VALIDADE_RECUPERACAO_MINUTOS * 60 * 1000
+        : 0;
+      var podePedir = !expiraAtual || expiraAtual < Date.now() || (Date.now() - emitidoEm >= 60 * 1000);
+      if (podePedir) {
+        var gerado = emailVerificacao.gerarTokenRecuperacao();
+        var expira = new Date(Date.now() + emailVerificacao.VALIDADE_RECUPERACAO_MINUTOS * 60 * 1000);
+        await utilizador.update({
+          token_recuperacao_hash: gerado.hash,
+          token_recuperacao_expira: expira,
+        });
+        var resultado = await emailVerificacao.enviarRecuperacaoSenha(utilizador, gerado.token);
+        console.log(" Recuperacao de senha para " + emailPedido + ": " + (resultado && resultado.mensagem || "sem detalhes"));
+      }
     }
     return res.status(200).json({ mensagem: mensagem });
   } catch (e) {
@@ -1276,14 +1347,16 @@ var redefinirSenha = async function (req, res) {
       return res.status(400).json({ error: "Não foi possível alterar a palavra-passe. Contacte o administrador." });
     }
 
-    await utilizador.update(limparCamposOtpEmail({
+    await utilizador.update(limparCamposOtpEmail(limparCamposDesafio({
       password: password,
       token_recuperacao_hash: null,
       token_recuperacao_expira: null,
       must_change_password: false,
       tentativas_login: 0,
       bloqueado_ate: null,
-    }));
+      // Invalida todas as sessoes antigas (mesmo antes de o token expirar).
+      sessao_versao: proximaVersaoSessao(utilizador),
+    })));
     // A nova palavra-passe invalida os dispositivos confiaveis antigos.
     try {
       await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
@@ -1371,16 +1444,19 @@ var confirmar2faEmail = async function (req, res) {
       return res.status(400).json({ error: "Código inválido. Confirme o código recebido no e-mail." });
     }
 
-    await utilizador.update(limparCamposOtpEmail({
+    await utilizador.update(limparCamposOtpEmail(limparCamposDesafio({
       dois_fatores_activo: true,
       dois_fatores_activado_em: new Date(),
       dois_fatores_pendente: null,
       dois_fatores_pendente_em: null,
-    }));
+      // Activar o 2FA encerra as outras sessoes antigas.
+      sessao_versao: proximaVersaoSessao(utilizador),
+    })));
 
     return res.status(200).json({
       mensagem: "Verificação em dois passos activada. Ao entrar, será enviado um código de 6 dígitos para o seu e-mail.",
       dois_fatores_activo: true,
+      token: generateToken(utilizador),
     });
   } catch (e) {
     console.log("Erro ao confirmar 2FA por email:", e.message);
@@ -1455,13 +1531,16 @@ var alterarMeuEmail = async function (req, res) {
       return res.status(409).json({ error: "Este e-mail já está em uso por outra conta." });
     }
 
-    await utilizador.update({
+    await utilizador.update(limparCamposOtpEmail({
       email: novoEmail,
       email_verificado: false,
       email_verificado_em: null,
       token_verificacao_email: null,
       token_verificacao_expira: null,
-    });
+      // Um link de recuperacao pendente para o email antigo deixa de valer.
+      token_recuperacao_hash: null,
+      token_recuperacao_expira: null,
+    }));
 
     var resultado = await enviarVerificacaoPara(utilizador);
     var enviado = !!(resultado && resultado.enviado);

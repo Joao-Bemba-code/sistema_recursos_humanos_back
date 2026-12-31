@@ -153,6 +153,20 @@ var Utilizador = sequelize.define("Utilizador", {
     type: DataTypes.DATE,
     allowNull: true,
   },
+  // Desafio temporario entre a palavra-passe e o codigo 2FA (5 min, uso unico).
+  // Guardado apenas o hash SHA-256 de um token aleatorio; nunca contem uid.
+  dois_fatores_desafio_hash: {
+    type: DataTypes.STRING(64),
+    allowNull: true,
+  },
+  dois_fatores_desafio_ambito: {
+    type: DataTypes.STRING(20),
+    allowNull: true,
+  },
+  dois_fatores_desafio_expira: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
   // Recuperacao de palavra-passe por email (link de uso unico, 30 min).
   // Guardado apenas o hash SHA-256 do token.
   token_recuperacao_hash: {
@@ -162,6 +176,13 @@ var Utilizador = sequelize.define("Utilizador", {
   token_recuperacao_expira: {
     type: DataTypes.DATE,
     allowNull: true,
+  },
+  // Versao da sessao: vai no token de sessao. Sempre que a palavra-passe ou o
+  // 2FA sao alterados/repostos, este numero sobe e as sessoes antigas deixam
+  // de funcionar (mesmo antes de o token expirar).
+  sessao_versao: {
+    type: DataTypes.INTEGER,
+    defaultValue: 0,
   },
 }, {
   tableName: "utilizadores",
@@ -198,8 +219,12 @@ Utilizador.prototype.toJSON = function () {
   delete values.dois_fatores_pendente_em;
   delete values.dois_fatores_codigos;
   delete values.dois_fatores_email_codigo;
+  delete values.dois_fatores_desafio_hash;
+  delete values.dois_fatores_desafio_ambito;
+  delete values.dois_fatores_desafio_expira;
   delete values.token_recuperacao_hash;
   delete values.token_recuperacao_expira;
+  delete values.sessao_versao;
   values.dois_fatores_activo = !!values.dois_fatores_activo;
   return values;
 };

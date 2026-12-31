@@ -24,11 +24,33 @@ var obterTransporte = function () {
       user: process.env.SMTP_USER,
       pass: process.env.SMTP_PASS,
     },
+    // Exige sempre ligacao cifrada (STARTTLS em 587/2525, TLS directo em 465)
+    // e nunca aceita certificados invalidos.
+    requireTLS: true,
+    tls: {
+      minVersion: "TLSv1.2",
+      rejectUnauthorized: true,
+    },
     connectionTimeout: 15000,
     greetingTimeout: 15000,
     socketTimeout: 20000,
   });
   return transporte;
+};
+
+// Remove quebras de linha e caracteres de controlo de cabecalhos de email
+// (assunto, remetente, reply-to) para impedir header injection.
+var limparCabecalho = function (valor) {
+  return String(valor === null || valor === undefined ? "" : valor)
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .trim();
+};
+
+// Valida um endereco de email simples antes de o usar como destino.
+var emailValido = function (endereco) {
+  var texto = limparCabecalho(endereco);
+  return texto.length > 3 && texto.length <= 254 && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(texto);
 };
 
 var escapar = function (valor) {
@@ -54,20 +76,21 @@ var moldura = function (titulo, conteudo) {
 // informar o administrador sem expor detalhes tecnicos ao utilizador final.
 var enviar = async function (para, assunto, html, texto) {
   if (!para) return { enviado: false, mensagem: "Sem endereço de destino." };
+  if (!emailValido(para)) return { enviado: false, mensagem: "Endereço de destino inválido." };
   if (!configurado()) {
-    console.log(" Aviso: SMTP nao configurado; email nao enviado para " + para);
+    console.log(" Aviso: SMTP nao configurado; email nao enviado para " + limparCabecalho(para));
     return { enviado: false, mensagem: "Serviço de email não configurado no servidor." };
   }
   try {
-    var remetente = process.env.SMTP_FROM || process.env.EMAIL_FROM || "Plataforma SGHR <nao-responder@kamgest-srh.com>";
+    var remetente = limparCabecalho(process.env.SMTP_FROM || process.env.EMAIL_FROM || "Plataforma SGHR <nao-responder@kamgest-srh.com>");
     var opcoes = {
       from: remetente,
-      to: para,
-      subject: assunto,
+      to: limparCabecalho(para),
+      subject: limparCabecalho(assunto),
       html: html,
       text: texto || "",
     };
-    if (process.env.SMTP_REPLY_TO) opcoes.replyTo = process.env.SMTP_REPLY_TO;
+    if (process.env.SMTP_REPLY_TO) opcoes.replyTo = limparCabecalho(process.env.SMTP_REPLY_TO);
     var info = await obterTransporte().sendMail(opcoes);
     return { enviado: true, mensagem: "Email enviado (" + info.messageId + ").", messageId: info.messageId };
   } catch (e) {
@@ -111,4 +134,4 @@ var enviarCredenciaisDemo = async function (dados) {
   return enviar(email, "Credenciais da sua conta de demonstração · Plataforma SGHR", html, texto);
 };
 
-module.exports = { configurado, enviar, enviarCredenciaisDemo };
+module.exports = { configurado, enviar, enviarCredenciaisDemo, limparCabecalho, emailValido };

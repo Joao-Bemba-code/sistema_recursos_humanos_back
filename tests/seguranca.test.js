@@ -93,19 +93,30 @@ test("twoFactor: codigos de recuperacao sao de uso unico", function () {
   assert.equal(r3.valido, true);
 });
 
-test("twoFactor: desafio temporario separa ambito org e plataforma", function () {
+test("twoFactor: desafio temporario e opaco, sem uid, de uso unico e separa ambitos", function () {
   var u = userFake();
   var org = tf.gerarDesafio2fa(u, "org");
+  assert.match(org, /^[a-f0-9]{64}$/);
+  assert.equal(org.indexOf(String(u.id)), -1, "o desafio nao pode conter o id do utilizador");
+  assert.equal(u.dois_fatores_desafio_hash, tf.hashTokenDesafio(org));
+  assert.notEqual(u.dois_fatores_desafio_hash, org);
+  assert.equal(tf.desafioValido(u, org, "org"), true);
+  assert.equal(tf.desafioValido(u, org, "plataforma"), false);
+  assert.equal(tf.desafioValido(u, "invalido", "org"), false);
+
   var plat = tf.gerarDesafio2fa(u, "plataforma");
-  assert.equal(tf.verificarDesafio2fa(org, "org").uid, u.id);
-  assert.equal(tf.verificarDesafio2fa(org, "plataforma"), null);
-  assert.equal(tf.verificarDesafio2fa(plat, "plataforma").uid, u.id);
-  assert.equal(tf.verificarDesafio2fa(plat, "org"), null);
-  assert.equal(tf.verificarDesafio2fa(org).ambito, "org");
-  assert.equal(tf.verificarDesafio2fa("invalido"), null);
-  // Um token de sessao normal nao serve como desafio.
-  var sessao = authController.generateToken(u);
-  assert.equal(tf.verificarDesafio2fa(sessao), null);
+  assert.notEqual(plat, org);
+  assert.equal(tf.desafioValido(u, plat, "plataforma"), true);
+  assert.equal(tf.desafioValido(u, plat, "org"), false);
+
+  // Expirado ou hash de outro utilizador nao serve.
+  u.dois_fatores_desafio_expira = new Date(Date.now() - 1000);
+  assert.equal(tf.desafioValido(u, plat, "plataforma"), false);
+
+  var u2 = userFake({ id: "u-2" });
+  tf.gerarDesafio2fa(u2, "org");
+  var outro = tf.gerarDesafio2fa(userFake(), "org");
+  assert.equal(tf.desafioValido(u2, outro, "org"), false);
 });
 
 test("twoFactor: token de dispositivo e aleatorio e guardado apenas como hash", function () {
@@ -209,14 +220,18 @@ test("login com 2FA activo pede desafio quando o dispositivo nao e confiavel", a
     [Utilizador, "findOne", async function () { return u; }],
     [Subscricao, "findAll", async function () { return []; }],
     [DispositivoConfiavel, "findOne", async function () { return null; }],
+    [emailHelper, "enviar", async function () { return { enviado: false }; }],
   ], async function () {
     var res = fakeRes();
     await authController.login(fakeReq({ body: { email: "ana@org.ao", password: "Senha1234" } }), res);
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.requer_2fa, true);
     assert.equal(typeof res.body.desafio, "string");
+    assert.match(res.body.desafio, /^[a-f0-9]{64}$/);
+    assert.equal(res.body.desafio.indexOf(String(u.id)), -1);
     assert.equal(res.body.token, undefined);
-    assert.equal(tf.verificarDesafio2fa(res.body.desafio, "org").uid, u.id);
+    assert.equal(tf.desafioValido(u, res.body.desafio, "org"), true);
+    assert.equal(tf.desafioValido(u, res.body.desafio, "plataforma"), false);
     assert.equal(res.body.email_verificado, true);
     assert.equal(res.body.email_mascarado, "an***@org.ao");
   });
@@ -453,6 +468,7 @@ test("enviarCodigo2faEmail guarda hash, envia para o email confirmado e respeita
   var enviados = [];
   await comStubs([
     [Utilizador, "findByPk", async function () { return u; }],
+    [Utilizador, "findOne", async function () { return u; }],
     [emailHelper, "enviar", async function (para, assunto, html, texto) {
       enviados.push({ para: para, assunto: assunto, html: html, texto: texto });
       return { enviado: true, mensagem: "ok" };
@@ -489,6 +505,7 @@ test("enviarCodigo2faEmail guarda hash, envia para o email confirmado e respeita
   var enviados2 = 0;
   await comStubs([
     [Utilizador, "findByPk", async function () { return u2; }],
+    [Utilizador, "findOne", async function () { return u2; }],
     [emailHelper, "enviar", async function () { enviados2++; return { enviado: true }; }],
   ], async function () {
     var res = fakeRes();
@@ -590,6 +607,13 @@ test("recuperarSenha so envia link para conta activa com email confirmado e guar
     assert.equal(u.token_recuperacao_hash, ev.hashTokenRecuperacao(m[1]));
     assert.notEqual(u.token_recuperacao_hash, m[1]);
     assert.ok(new Date(u.token_recuperacao_expira).getTime() > Date.now());
+
+    // Novo pedido imediato: cooldown de 60s por conta, nao reenvia nem troca o token.
+    var resCooldown = fakeRes();
+    await authController.recuperarSenha(fakeReq({ body: { email: "ana@org.ao" } }), resCooldown);
+    assert.equal(resCooldown.statusCode, 200);
+    assert.equal(enviados.length, 1);
+    assert.equal(u.token_recuperacao_hash, ev.hashTokenRecuperacao(m[1]));
   });
 
   // Email nao confirmado: resposta igual, sem enviar.
@@ -614,6 +638,8 @@ test("redefinirSenha valida token, forca da senha e limpa tokens/dispositivos", 
     token_recuperacao_hash: gerado.hash,
     token_recuperacao_expira: new Date(Date.now() + 30 * 60 * 1000),
     dois_fatores_email_codigo: "abc",
+    dois_fatores_desafio_hash: "desafio-antigo",
+    sessao_versao: 2,
   });
   var dispositivosRemovidos = 0;
   await comStubs([
@@ -644,6 +670,8 @@ test("redefinirSenha valida token, forca da senha e limpa tokens/dispositivos", 
     assert.equal(u.tentativas_login, 0);
     assert.equal(u.bloqueado_ate, null);
     assert.equal(u.dois_fatores_email_codigo, null);
+    assert.equal(u.dois_fatores_desafio_hash, null);
+    assert.equal(u.sessao_versao, 3);
     assert.equal(dispositivosRemovidos, 1);
   });
 
@@ -705,5 +733,65 @@ test("userController.verificarEmail e repor2fa actualizam a conta da organizacao
     assert.equal(alvo.dois_fatores_activo, false);
     assert.equal(alvo.dois_fatores_segredo, null);
     assert.equal(alvo.dois_fatores_codigos, null);
+    assert.equal(alvo.sessao_versao, 1);
+  });
+});
+
+// ==================== ENDURECIMENTO DE SESSOES E CABECALHOS ====================
+
+test("authenticate rejeita token de sessao de versao antiga", async function () {
+  var u = userFake({ super_admin: true, organizacao_id: null, organizacao: null, dois_fatores_activo: true });
+  var token = authController.generateToken(u);
+  u.sessao_versao = 1; // simula troca de senha/reposicao de 2FA
+  await comStubs([
+    [Utilizador, "findByPk", async function () { return u; }],
+  ], async function () {
+    var res = fakeRes();
+    var nextChamado = false;
+    await authenticate(
+      fakeReq({ headers: { authorization: "Bearer " + token }, originalUrl: "/api/plataforma/resumo" }),
+      res,
+      function () { nextChamado = true; }
+    );
+    assert.equal(res.statusCode, 401);
+    assert.equal(nextChamado, false);
+  });
+});
+
+test("changePassword invalida sessoes antigas e devolve token novo", async function () {
+  var jwt = require("jsonwebtoken");
+  var u = userFake({ sessao_versao: 1, dois_fatores_desafio_hash: "antigo" });
+  await comStubs([
+    [Utilizador, "findByPk", async function () { return u; }],
+    [DispositivoConfiavel, "destroy", async function () { return 1; }],
+  ], async function () {
+    var res = fakeRes();
+    await authController.changePassword(fakeReq({
+      utilizador: { id: u.id },
+      body: { password_atual: "Senha1234", password_nova: "NovaSenha123" },
+    }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(u.password, "NovaSenha123");
+    assert.equal(u.sessao_versao, 2);
+    assert.equal(u.dois_fatores_desafio_hash, null);
+    assert.equal(u.token_recuperacao_hash, null);
+    var decoded = jwt.verify(res.body.token, process.env.SECRET);
+    assert.equal(decoded.sv, 2);
+    assert.equal(decoded.id, u.id);
+  });
+});
+
+test("email helper limpa cabecalhos e recusa enderecos invalidos", async function () {
+  assert.equal(emailHelper.limparCabecalho("Assunto\r\nBcc: outro@evil.ao"), "Assunto Bcc: outro@evil.ao");
+  assert.equal(emailHelper.emailValido("ana@org.ao"), true);
+  assert.equal(emailHelper.emailValido("ana@org.ao\r\nBcc: x@y.ao"), false);
+  assert.equal(emailHelper.emailValido("sem-arroba"), false);
+  var enviado = false;
+  await comStubs([
+    [emailHelper, "configurado", function () { return true; }],
+  ], async function () {
+    var r = await emailHelper.enviar("ana@org.ao\r\nBcc: x@y.ao", "Assunto", "<p>oi</p>", "oi");
+    enviado = r.enviado;
+    assert.equal(enviado, false);
   });
 });

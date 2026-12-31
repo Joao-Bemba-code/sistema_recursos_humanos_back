@@ -445,6 +445,17 @@ var reporSenha = async function (req, res) {
       bloqueado_ate: null,
       token_reset: null,
       token_reset_expira: null,
+      // Invalida sessoes antigas, links de recuperacao e codigos pendentes.
+      token_recuperacao_hash: null,
+      token_recuperacao_expira: null,
+      dois_fatores_email_codigo: null,
+      dois_fatores_email_expira: null,
+      dois_fatores_email_tentativas: 0,
+      dois_fatores_email_envio_em: null,
+      dois_fatores_desafio_hash: null,
+      dois_fatores_desafio_ambito: null,
+      dois_fatores_desafio_expira: null,
+      sessao_versao: (Number(utilizador.sessao_versao) || 0) + 1,
     });
 
     try {
@@ -1176,6 +1187,12 @@ var repor2faConta = async function (req, res) {
       dois_fatores_email_codigo: null,
       dois_fatores_email_expira: null,
       dois_fatores_email_tentativas: 0,
+      dois_fatores_email_envio_em: null,
+      dois_fatores_desafio_hash: null,
+      dois_fatores_desafio_ambito: null,
+      dois_fatores_desafio_expira: null,
+      // Encerra as sessoes abertas do utilizador.
+      sessao_versao: (Number(utilizador.sessao_versao) || 0) + 1,
     });
     try {
       await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });

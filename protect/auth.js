@@ -37,6 +37,14 @@ var authenticate = async (req, res, next) => {
       return res.status(401).json({ error: "Utilizador não encontrado" });
     }
 
+    // Versao da sessao: um token emitido antes de uma troca de palavra-passe
+    // (ou reposicao de 2FA) deixa de servir, mesmo que ainda nao tenha expirado.
+    var svToken = Number(decoded.sv) || 0;
+    var svActual = Number(utilizador.sessao_versao) || 0;
+    if (svToken !== svActual) {
+      return res.status(401).json({ error: "Sessão expirada. Faça login novamente." });
+    }
+
     if (!utilizador.activo) {
       return res.status(403).json({ error: "Conta desactivada. Contacte o administrador." });
     }
@@ -149,6 +157,9 @@ var authenticateOptional = async (req, res, next) => {
           { model: Organizacao, as: "organizacao" },
         ],
       });
+      var svTokenOpt = Number(decoded.sv) || 0;
+      var svActualOpt = utilizador ? (Number(utilizador.sessao_versao) || 0) : 0;
+      if (utilizador && svTokenOpt !== svActualOpt) utilizador = null;
       if (utilizador) prepararUtilizador(utilizador);
       req.utilizador = utilizador || null;
       req.organizacao_id = utilizador ? utilizador.organizacao_id : null;

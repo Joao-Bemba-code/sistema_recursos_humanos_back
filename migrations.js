@@ -2011,6 +2011,12 @@ var migrations = async function () {
     await adicionarColuna("utilizadores", "dois_fatores_email_envio_em", "DATETIME NULL");
     await adicionarColuna("utilizadores", "token_recuperacao_hash", "VARCHAR(64) NULL");
     await adicionarColuna("utilizadores", "token_recuperacao_expira", "DATETIME NULL");
+    // Desafio 2FA opaco (sem uid, guardado como hash) e versao da sessao
+    // (invalida tokens antigos quando a palavra-passe ou o 2FA sao alterados).
+    await adicionarColuna("utilizadores", "dois_fatores_desafio_hash", "VARCHAR(64) NULL");
+    await adicionarColuna("utilizadores", "dois_fatores_desafio_ambito", "VARCHAR(20) NULL");
+    await adicionarColuna("utilizadores", "dois_fatores_desafio_expira", "DATETIME NULL");
+    await adicionarColuna("utilizadores", "sessao_versao", "INTEGER NOT NULL DEFAULT 0");
 
     await sequelize.query(
       "CREATE TABLE IF NOT EXISTS `dispositivos_confiaveis` (" +

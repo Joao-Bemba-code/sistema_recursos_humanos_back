@@ -7,7 +7,26 @@ var emailVerificacao = require("../helpers/emailVerificacao");
 
 var EXCLUIR_SEGREDOS = ["password", "token_reset", "token_reset_expira", "token_verificacao_email", "token_verificacao_expira",
   "dois_fatores_segredo", "dois_fatores_pendente", "dois_fatores_pendente_em", "dois_fatores_codigos",
-  "dois_fatores_email_codigo", "token_recuperacao_hash", "token_recuperacao_expira"];
+  "dois_fatores_email_codigo", "dois_fatores_email_expira", "dois_fatores_email_envio_em",
+  "dois_fatores_desafio_hash", "dois_fatores_desafio_ambito", "dois_fatores_desafio_expira",
+  "token_recuperacao_hash", "token_recuperacao_expira", "sessao_versao"];
+
+var limparSegurancaPendente = function (dados) {
+  dados.token_recuperacao_hash = null;
+  dados.token_recuperacao_expira = null;
+  dados.dois_fatores_email_codigo = null;
+  dados.dois_fatores_email_expira = null;
+  dados.dois_fatores_email_tentativas = 0;
+  dados.dois_fatores_email_envio_em = null;
+  dados.dois_fatores_desafio_hash = null;
+  dados.dois_fatores_desafio_ambito = null;
+  dados.dois_fatores_desafio_expira = null;
+  return dados;
+};
+
+var proximaVersaoSessao = function (utilizador) {
+  return (Number(utilizador && utilizador.sessao_versao) || 0) + 1;
+};
 
 var montarPerfis = function (utilizador) {
   var lista = [];
@@ -474,6 +493,7 @@ var update = async function (req, res) {
         dadosActualizar.email_verificado_em = null;
         dadosActualizar.token_verificacao_email = null;
         dadosActualizar.token_verificacao_expira = null;
+        limparSegurancaPendente(dadosActualizar);
         emailAlterado = true;
       }
     }
@@ -606,7 +626,10 @@ var changePassword = async function (req, res) {
       return res.status(401).json({ error: "Senha actual incorreta" });
     }
 
-    await utilizador.update({ password: new_password });
+    await utilizador.update(limparSegurancaPendente({
+      password: new_password,
+      sessao_versao: proximaVersaoSessao(utilizador),
+    }));
 
     // Repor a senha invalida os dispositivos confiaveis antigos.
     try {
@@ -643,7 +666,14 @@ var changeEmail = async function (req, res) {
       return res.status(409).json({ error: "Email ja esta em uso" });
     }
 
-    await utilizador.update({ email: new_email.toLowerCase() });
+    await utilizador.update(limparSegurancaPendente({
+      email: new_email.toLowerCase(),
+      email_verificado: false,
+      email_verificado_em: null,
+      email_verificacao_obrigatoria: false,
+      token_verificacao_email: null,
+      token_verificacao_expira: null,
+    }));
 
     var actualizado = await Utilizador.findByPk(id, {
       include: [{ model: Perfil, as: "perfil" }],
@@ -680,13 +710,13 @@ var verificarEmail = async function (req, res) {
         token_verificacao_expira: null,
       };
     } else {
-      dados = {
+      dados = limparSegurancaPendente({
         email_verificado: false,
         email_verificado_em: null,
         email_verificacao_obrigatoria: true,
         token_verificacao_email: null,
         token_verificacao_expira: null,
-      };
+      });
     }
     await utilizador.update(dados);
 
@@ -719,17 +749,16 @@ var repor2fa = async function (req, res) {
       return res.status(403).json({ error: "Não pode gerir uma conta de nível superior ao seu." });
     }
 
-    await utilizador.update({
+    await utilizador.update(limparSegurancaPendente({
       dois_fatores_activo: false,
       dois_fatores_segredo: null,
       dois_fatores_pendente: null,
       dois_fatores_pendente_em: null,
       dois_fatores_codigos: null,
       dois_fatores_activado_em: null,
-      dois_fatores_email_codigo: null,
-      dois_fatores_email_expira: null,
-      dois_fatores_email_tentativas: 0,
-    });
+      // Encerra as sessoes abertas antes de repor o 2FA.
+      sessao_versao: proximaVersaoSessao(utilizador),
+    }));
     try {
       await DispositivoConfiavel.destroy({ where: { utilizador_id: utilizador.id } });
     } catch (eDisp) { /* ignorar */ }

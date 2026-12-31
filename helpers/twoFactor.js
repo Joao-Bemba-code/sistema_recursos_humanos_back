@@ -1,17 +1,15 @@
 var crypto = require("crypto");
-var jwt = require("jsonwebtoken");
 
-// ==================== VERIFICACAO EM DOIS PASSOS (2FA / TOTP) ====================
+// ==================== VERIFICACAO EM DOIS PASSOS (2FA) ====================
 //
-// Codigos de 6 digitos gerados por uma aplicacao autenticadora no telemovel
-// (Google Authenticator, Authy, Microsoft Authenticator, etc.). Nao depende de
-// email nem de SMS, por isso funciona mesmo para contas cujo email nao recebe
-// mensagens.
+// Metodo principal: codigo OTP de 6 digitos enviado por email (valido 10 min,
+// uso unico, maximo 5 tentativas). Alternativa: codigos de 6 digitos gerados
+// por uma aplicacao autenticadora no telemovel (TOTP) e codigos de recuperacao.
 //
 // - Segredo TOTP e guardado cifrado (AES-256-GCM) com chave derivada do SECRET.
 // - Codigos de recuperacao sao guardados apenas como HMAC-SHA256 (uso unico).
-// - Desafio pos-palavra-passe e um JWT curto (5 min) com "uid" (NUNCA "id",
-//   para nao poder ser confundido com um token de sessao pelo middleware).
+// - Desafio pos-palavra-passe e um token aleatorio opaco (5 min, uso unico)
+//   guardado apenas como hash; NAO contem id nem uid do utilizador.
 // - Dispositivos confiaveis usam um token aleatorio cujo hash fica na BD.
 
 var EMISSOR = "SGHR";
@@ -19,7 +17,6 @@ var ALFABETO_BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 var ALFABETO_RECUPERACAO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 var PASSOS_TOTP = 30;
 var JANELA_TOTP = 1; // aceita +-30 segundos de diferenca de relogio
-var VALIDADE_DESAFIO = "5m";
 var VALIDADE_DISPOSITIVO_DIAS = 14;
 var QTD_CODIGOS_RECUPERACAO = 10;
 
@@ -212,35 +209,44 @@ function usarCodigoRecuperacao(codigosJson, codigo) {
 }
 
 // ---------- Desafio temporario entre palavra-passe e codigo ----------
+// Token aleatorio opaco (32 bytes = 64 hex). NAO contem id nem uid do
+// utilizador; na base de dados fica apenas o hash SHA-256. O desafio e de uso
+// unico, expira em 5 minutos e serve apenas para o ambito indicado (org ou
+// plataforma). Assim nao ha como manipular um uid para entrar noutra conta.
 
-function gerarDesafio2fa(utilizador, ambito) {
-  return jwt.sign(
-    {
-      tipo: "2fa_desafio",
-      uid: utilizador && utilizador.id,
-      ambito: ambito === "plataforma" ? "plataforma" : "org",
-    },
-    process.env.SECRET,
-    { algorithm: "HS256", expiresIn: VALIDADE_DESAFIO }
-  );
+var VALIDADE_DESAFIO_MINUTOS = 5;
+
+function hashTokenDesafio(token) {
+  return crypto.createHash("sha256")
+    .update("sghr-2fa-challenge-v1:" + String(token || ""))
+    .digest("hex");
 }
 
-function verificarDesafio2fa(token, ambito) {
-  if (!token) return null;
-  try {
-    var dados = jwt.verify(String(token), process.env.SECRET, { algorithms: ["HS256"] });
-    if (!dados || dados.tipo !== "2fa_desafio" || !dados.uid) return null;
-    if (dados.ambito !== "plataforma" && dados.ambito !== "org") return null;
-    // Sem ambito indicado, aceita qualquer um dos dois (o controlador volta a
-    // confirmar o tipo de conta). Com ambito, exige que coincida.
-    if (ambito !== undefined && ambito !== null) {
-      var esperado = ambito === "plataforma" ? "plataforma" : "org";
-      if (dados.ambito !== esperado) return null;
-    }
-    return dados;
-  } catch (e) {
-    return null;
+// Gera o token e guarda o hash/ambito/expiracao no objeto do utilizador (o
+// chamador persiste os campos com utilizador.update/atualizarDadosLogin).
+function gerarDesafio2fa(utilizador, ambito) {
+  var token = crypto.randomBytes(32).toString("hex");
+  if (utilizador) {
+    utilizador.dois_fatores_desafio_hash = hashTokenDesafio(token);
+    utilizador.dois_fatores_desafio_ambito = ambito === "plataforma" ? "plataforma" : "org";
+    utilizador.dois_fatores_desafio_expira = new Date(Date.now() + VALIDADE_DESAFIO_MINUTOS * 60 * 1000);
   }
+  return token;
+}
+
+// Confirma que o token recebido corresponde ao desafio guardado no utilizador,
+// que ainda nao expirou e que o ambito coincide.
+function desafioValido(utilizador, token, ambito) {
+  if (!utilizador || typeof token !== "string" || !/^[a-f0-9]{64}$/i.test(token)) return false;
+  var guardado = String(utilizador.dois_fatores_desafio_hash || "");
+  if (!guardado) return false;
+  if (!compararIguaisSeguro(hashTokenDesafio(token), guardado)) return false;
+  var expira = utilizador.dois_fatores_desafio_expira
+    ? new Date(utilizador.dois_fatores_desafio_expira).getTime()
+    : 0;
+  if (!expira || expira < Date.now()) return false;
+  if (ambito && utilizador.dois_fatores_desafio_ambito !== ambito) return false;
+  return true;
 }
 
 // ---------- Codigo OTP por email (alternativa ao codigo da aplicacao) ----------
@@ -298,8 +304,10 @@ module.exports = {
   hashesDeCodigos: hashesDeCodigos,
   contarCodigosRecuperacao: contarCodigosRecuperacao,
   usarCodigoRecuperacao: usarCodigoRecuperacao,
+  VALIDADE_DESAFIO_MINUTOS: VALIDADE_DESAFIO_MINUTOS,
+  hashTokenDesafio: hashTokenDesafio,
   gerarDesafio2fa: gerarDesafio2fa,
-  verificarDesafio2fa: verificarDesafio2fa,
+  desafioValido: desafioValido,
   VALIDADE_OTP_EMAIL_MINUTOS: VALIDADE_OTP_EMAIL_MINUTOS,
   MAX_TENTATIVAS_OTP_EMAIL: MAX_TENTATIVAS_OTP_EMAIL,
   gerarCodigoEmailOtp: gerarCodigoEmailOtp,
