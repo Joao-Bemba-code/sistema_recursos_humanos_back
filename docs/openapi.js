@@ -51,7 +51,7 @@ var openapi = {
         type: "object",
         nullable: true,
         properties: {
-          id: { type: "string", format: "uuid" },
+          id: { type: "string", format: "uuid", nullable: true, description: "Null quando o valor vem de um fallback (ex.: funcao ou unidade_negocio)." },
           nome: { type: "string", nullable: true, example: "Recursos Humanos" },
         },
       },
@@ -83,8 +83,21 @@ var openapi = {
           data_admissao: { type: "string", format: "date", nullable: true },
           data_desligamento: { type: "string", format: "date", nullable: true },
           departamento: { $ref: "#/components/schemas/ReferenciaSimples" },
-          cargo: { $ref: "#/components/schemas/ReferenciaSimples" },
-          unidade: { $ref: "#/components/schemas/ReferenciaSimples" },
+          cargo: {
+            allOf: [{ $ref: "#/components/schemas/ReferenciaSimples" }],
+            description: "Cargo do colaborador. Se a ficha nao tiver cargo, vem com o nome da funcao do contrato activo e id null.",
+          },
+          unidade: {
+            allOf: [{ $ref: "#/components/schemas/ReferenciaSimples" }],
+            description: "Unidade organizacional. Se a ficha nao tiver unidade, vem com o nome de unidade_negocio e id null.",
+          },
+          unidade_negocio: {
+            type: "string",
+            nullable: true,
+            enum: ["Artes Gráficas", "Formação Profissional", "Soluções Digitais"],
+            example: "Artes Gráficas",
+            description: "Unidade de negocio da ficha do colaborador.",
+          },
           contrato: { $ref: "#/components/schemas/ContratoIntegracao" },
           numero_contrato: { type: "string", nullable: true, example: "CT-2026-001" },
           funcao: { type: "string", nullable: true, example: "Tecnico de RH" },

@@ -43,6 +43,19 @@ function contratoPublico(c) {
 
 function colaboradorPublico(c) {
   var contrato = (c.contratos && c.contratos[0]) || null;
+  var funcao = contrato ? (contrato.funcao || null) : null;
+  var unidadeNegocio = c.unidade_negocio || null;
+
+  // Fallbacks para os dados que o SIGRAF consome: quando a ficha nao tem
+  // cargo/unidade associados, usa a funcao do contrato activo e a unidade de
+  // negocio (Artes Graficas / Formacao Profissional / Solucoes Digitais).
+  var cargo = c.cargo
+    ? { id: c.cargo.id, nome: c.cargo.nome || funcao || null }
+    : (funcao ? { id: null, nome: funcao } : null);
+  var unidade = c.unidade
+    ? { id: c.unidade.id, nome: c.unidade.nome || unidadeNegocio || null }
+    : (unidadeNegocio ? { id: null, nome: unidadeNegocio } : null);
+
   return {
     id: c.id,
     numero_colaborador: c.numero_colaborador || null,
@@ -55,11 +68,12 @@ function colaboradorPublico(c) {
     data_admissao: c.data_admissao || null,
     data_desligamento: c.data_desligamento || null,
     departamento: c.departamento ? { id: c.departamento.id, nome: c.departamento.nome || null } : null,
-    cargo: c.cargo ? { id: c.cargo.id, nome: c.cargo.nome || null } : null,
-    unidade: c.unidade ? { id: c.unidade.id, nome: c.unidade.nome || null } : null,
+    cargo: cargo,
+    unidade: unidade,
+    unidade_negocio: unidadeNegocio,
     contrato: contratoPublico(contrato),
     numero_contrato: contrato ? (contrato.numero || null) : null,
-    funcao: contrato ? (contrato.funcao || null) : null,
+    funcao: funcao,
     criado_em: c.createdAt || null,
     atualizado_em: c.updatedAt || null,
   };
